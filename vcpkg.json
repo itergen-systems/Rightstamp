@@ -3,6 +3,7 @@
   "name": "rightstamp",
   "version-semver": "0.1.0",
   "description": "IDE-agnostic copyright header automation for git repositories",
+  "builtin-baseline": "6ade29bbd5a4c7e99439ec52adbc63c073953a57",
   "dependencies": [],
   "features": {
     "tests": {
