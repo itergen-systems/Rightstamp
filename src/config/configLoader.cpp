@@ -1,6 +1,7 @@
 #include "config/configLoader.hpp"
 
 #include "style/styleRegistry.hpp"
+#include "templating/templateEngine.hpp"
 
 #include <toml++/toml.hpp>
 
@@ -344,6 +345,7 @@ void parseLicenseEntry(const toml::table& table,
 		}
 	}
 
+	bool templateLoaded = false;
 	if (!hasName) {
 		addDiagnostic(diagnostics, section, "name", nodeLine(table), "missing required field 'name'");
 	}
@@ -358,6 +360,8 @@ void parseLicenseEntry(const toml::table& table,
 					  "'text' and 'file' are mutually exclusive; specify only one");
 	} else if (!hasText && !hasFile) {
 		addDiagnostic(diagnostics, section, "text", nodeLine(table), "must specify either 'text' or 'file'");
+	} else if (hasText) {
+		templateLoaded = true;
 	} else if (hasFile && !fileRelPath.empty()) {
 		if (!baseDir.has_value()) {
 			addDiagnostic(diagnostics,
@@ -376,7 +380,18 @@ void parseLicenseEntry(const toml::table& table,
 			} else {
 				rule.sourceFile = resolved;
 				rule.text = normalizeLineEndings(std::move(content).value());
+				templateLoaded = true;
 			}
+		}
+	}
+
+	if (templateLoaded) {
+		if (auto parsedTemplate = templating::Template::parse(rule.text); !parsedTemplate) {
+			addDiagnostic(diagnostics,
+						  section,
+						  hasFile ? "file" : "text",
+						  hasFile ? fileLine : nodeLine(table),
+						  "invalid template syntax: " + parsedTemplate.error().format());
 		}
 	}
 

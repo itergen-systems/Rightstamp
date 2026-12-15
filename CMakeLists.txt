@@ -66,6 +66,12 @@ add_library(rightstamp_lib STATIC
 	src/style/commentStyle.hpp
 	src/style/styleRegistry.cpp
 	src/style/styleRegistry.hpp
+	src/templating/templateContext.cpp
+	src/templating/templateContext.hpp
+	src/templating/templateEngine.cpp
+	src/templating/templateEngine.hpp
+	src/templating/templateValue.cpp
+	src/templating/templateValue.hpp
 	src/util/result.hpp
 )
 

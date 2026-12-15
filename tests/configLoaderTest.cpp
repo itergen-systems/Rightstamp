@@ -268,4 +268,19 @@ close = " *)"
 		const auto ok = rightstamp::config::loadConfigFromString(customOrderToml);
 		REQUIRE(ok.hasValue());
 	}
+
+	SECTION("invalid template syntax in [[license]].text is rejected eagerly on load") {
+		constexpr std::string_view badTemplateToml = R"toml(
+[[license]]
+name = "broken"
+includes = ["**/*"]
+text = "Copyright (c) {{ years } {% if props.spdx %}MIT"
+)toml";
+
+		const auto result = rightstamp::config::loadConfigFromString(badTemplateToml);
+		REQUIRE_FALSE(result.hasValue());
+		REQUIRE(result.error().size() == 1);
+		REQUIRE(result.error()[0].section == "license[0]");
+		REQUIRE(result.error()[0].key == "text");
+	}
 }

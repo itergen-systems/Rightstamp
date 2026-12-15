@@ -9,6 +9,7 @@ add_executable(rightstamp_tests
 	scopeResolverTest.cpp
 	smokeTest.cpp
 	styleRegistryTest.cpp
+	templateEngineTest.cpp
 )
 
 target_link_libraries(rightstamp_tests
