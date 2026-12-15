@@ -3,7 +3,8 @@
 Auto-discovered and always-on, so this file stays short.
 
 - **Git belongs to the maintainer**: never run mutating git commands and do not offer to.
-- Rightstamp is a standalone C++ binary. Unless asked otherwise, code examples are C++.
+- Rightstamp is a standalone C++20 binary. Unless asked otherwise, code examples are C++.
+- **C++ style and naming**: modified K&R / 1TBS (`.clang-format`, tabs of 4), `camelCase` for functions, variables, C/C++ filenames, and source directories (uppercase acronyms allowed, e.g. `IOports.hpp`), and `PascalCase` for classes, structs, and enums (`.clang-tidy` + `cmake/checkFilenames.cmake`).
 
 ## The message contract
 

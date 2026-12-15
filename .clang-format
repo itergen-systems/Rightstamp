@@ -1,0 +1,33 @@
+---
+Language: Cpp
+BasedOnStyle: LLVM
+Standard: c++20
+
+# Match .editorconfig (tabs of 4, 120-column limit, LF)
+UseTab: ForIndentation
+IndentWidth: 4
+TabWidth: 4
+ColumnLimit: 120
+InsertNewlineAtEOF: true
+
+# Modified K&R (1TBS): same-line braces on functions, types, and control blocks
+BreakBeforeBraces: Attach
+IndentCaseLabels: true
+NamespaceIndentation: None
+FixNamespaceComments: true
+
+# Keep non-empty functions and control blocks multi-line
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortBlocksOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+
+# Spacing and alignment
+Cpp11BracedListStyle: true
+SpaceBeforeParens: ControlStatements
+PointerAlignment: Left
+ReferenceAlignment: Pointer
+
+SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
+...

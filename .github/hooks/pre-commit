@@ -1,0 +1,36 @@
+#!/bin/sh
+set -euf
+
+# Enforce camelCase filenames and directory names under src/ and tests/.
+# Leading uppercase acronyms are allowed (e.g. IOports.hpp, FAT32.hpp).
+pattern='^([a-z][a-zA-Z0-9]*|[A-Z][A-Z0-9]+[a-zA-Z0-9]*)$'
+
+git diff --cached --name-only --diff-filter=ACR -- src tests | {
+	status=0
+	while IFS= read -r path; do
+		[ -z "$path" ] && continue
+
+		dir=$(dirname "$path")
+		old_ifs=$IFS
+		IFS='/'
+		for segment in $dir; do
+			if ! printf '%s\n' "$segment" | grep -Eq "$pattern"; then
+				printf 'error: directory "%s" in "%s" must use camelCase\n' "$segment" "$path" >&2
+				status=1
+			fi
+		done
+		IFS=$old_ifs
+
+		base=$(basename "$path")
+		case "$base" in
+			*.c|*.cc|*.cpp|*.cxx|*.h|*.hh|*.hpp|*.hxx|*.ipp|*.tpp)
+				stem=${base%.*}
+				if ! printf '%s\n' "$stem" | grep -Eq "$pattern"; then
+					printf 'error: filename "%s" must use camelCase\n' "$path" >&2
+					status=1
+				fi
+				;;
+		esac
+	done
+	exit "$status"
+}
