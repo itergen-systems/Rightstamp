@@ -1,6 +1,10 @@
 find_package(Catch2 3 CONFIG REQUIRED)
 
 add_executable(rightstamp_tests
+	configDiscoveryTest.cpp
+	configLoaderTest.cpp
+	pathMatcherTest.cpp
+	scopeResolverTest.cpp
 	smokeTest.cpp
 )
 

@@ -41,16 +41,35 @@ else()
 	)
 endif()
 
+find_package(re2 CONFIG REQUIRED)
+find_package(tomlplusplus CONFIG REQUIRED)
+
 add_library(rightstamp_lib STATIC
 	src/app.cpp
 	src/app.hpp
+	src/config/config.cpp
+	src/config/config.hpp
+	src/config/configDiscovery.cpp
+	src/config/configDiscovery.hpp
+	src/config/configLoader.cpp
+	src/config/configLoader.hpp
+	src/config/pathMatcher.cpp
+	src/config/pathMatcher.hpp
+	src/config/scopeResolver.cpp
+	src/config/scopeResolver.hpp
 	src/git/historyProvider.hpp
+	src/util/result.hpp
 )
 
 target_compile_features(rightstamp_lib PUBLIC cxx_std_20)
 target_include_directories(rightstamp_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(rightstamp_lib PUBLIC RIGHTSTAMP_VERSION="${PROJECT_VERSION}")
-target_link_libraries(rightstamp_lib PRIVATE rightstamp_warnings)
+target_link_libraries(rightstamp_lib
+	PRIVATE
+		rightstamp_warnings
+		re2::re2
+		tomlplusplus::tomlplusplus
+)
 
 add_executable(rightstamp
 	src/main.cpp
