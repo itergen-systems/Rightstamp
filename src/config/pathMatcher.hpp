@@ -1,5 +1,6 @@
 #pragma once
 
+#include "util/pathUtil.hpp"
 #include "util/result.hpp"
 
 #include <memory>
@@ -17,9 +18,7 @@ enum class PatternKind {
 	Regex,
 };
 
-/// Normalises a repository-relative path to POSIX '/' separators, strips leading
-/// '/' or './', collapses redundant slashes, and preserves exact case.
-[[nodiscard]] std::string normalizeRepoPath(std::string_view path);
+using util::normalizeRepoPath;
 
 class PathMatcher {
 public:

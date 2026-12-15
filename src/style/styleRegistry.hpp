@@ -1,11 +1,11 @@
 #pragma once
 
-#include "config/config.hpp"
 #include "style/commentStyle.hpp"
 
 #include <functional>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -22,7 +22,18 @@ struct ResolvedStyle {
 
 class StyleRegistry {
 public:
-	[[nodiscard]] static StyleRegistry fromConfig(const config::Config& config);
+	/// Creates a registry populated with all built-in comment styles and default language mappings.
+	[[nodiscard]] static StyleRegistry withDefaults();
+
+	/// Registers or overrides a named comment style definition.
+	void registerCustomStyle(CommentStyle style);
+
+	/// Adds a user style mapping rule (first matching user rule wins per filename/extension).
+	/// If acceptStyles is empty, defaults to {primaryStyle}. primaryStyle is always accepted.
+	void addRule(std::span<const std::string> extensions,
+				 std::span<const std::string> filenames,
+				 std::string primaryStyle,
+				 std::vector<std::string> acceptStyles = {});
 
 	[[nodiscard]] std::optional<CommentStyle> findStyleDefinition(std::string_view name) const;
 

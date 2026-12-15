@@ -1,26 +1,57 @@
 find_package(Catch2 3 CONFIG REQUIRED)
-
-add_executable(rightstamp_tests
-	configDiscoveryTest.cpp
-	configLoaderTest.cpp
-	documentProcessorTest.cpp
-	pathMatcherTest.cpp
-	preambleTest.cpp
-	scopeResolverTest.cpp
-	smokeTest.cpp
-	styleRegistryTest.cpp
-	templateEngineTest.cpp
-)
-
-target_link_libraries(rightstamp_tests
-	PRIVATE
-		rightstamp_lib
-		rightstamp_warnings
-		Catch2::Catch2WithMain
-)
-
 include(Catch)
-catch_discover_tests(rightstamp_tests)
+
+function(rightstamp_add_test_suite TARGET_NAME)
+	cmake_parse_arguments(ARG "" "" "SOURCES;LIBS" ${ARGN})
+
+	add_executable("${TARGET_NAME}" ${ARG_SOURCES})
+	target_link_libraries("${TARGET_NAME}"
+		PRIVATE
+			${ARG_LIBS}
+			rightstamp_warnings
+			Catch2::Catch2WithMain
+	)
+	catch_discover_tests("${TARGET_NAME}")
+endfunction()
+
+rightstamp_add_test_suite(rightstamp_config_tests
+	SOURCES
+		configDiscoveryTest.cpp
+		configLoaderTest.cpp
+		pathMatcherTest.cpp
+		scopeResolverTest.cpp
+	LIBS
+		rightstamp::config
+)
+
+rightstamp_add_test_suite(rightstamp_style_tests
+	SOURCES
+		styleRegistryTest.cpp
+	LIBS
+		rightstamp::style
+)
+
+rightstamp_add_test_suite(rightstamp_document_tests
+	SOURCES
+		documentProcessorTest.cpp
+		preambleTest.cpp
+	LIBS
+		rightstamp::document
+)
+
+rightstamp_add_test_suite(rightstamp_templating_tests
+	SOURCES
+		templateEngineTest.cpp
+	LIBS
+		rightstamp::templating
+)
+
+rightstamp_add_test_suite(rightstamp_app_tests
+	SOURCES
+		smokeTest.cpp
+	LIBS
+		rightstamp::lib
+)
 
 add_test(
 	NAME checkFilenames

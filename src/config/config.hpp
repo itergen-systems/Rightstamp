@@ -1,25 +1,23 @@
 #pragma once
 
 #include "config/pathMatcher.hpp"
-#include "util/result.hpp"
+#include "style/styleRegistry.hpp"
+#include "util/propertyValue.hpp"
+#include "util/regexPattern.hpp"
 
 #include <cstddef>
-#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
-#include <memory>
 #include <optional>
 #include <string>
-#include <string_view>
-#include <variant>
 #include <vector>
 
-namespace re2 {
-class RE2;
-} // namespace re2
-
 namespace rightstamp::config {
+
+using util::PropertyMap;
+using util::PropertyValue;
+using util::RegexPattern;
 
 struct Diagnostic {
 	std::string section;
@@ -28,26 +26,6 @@ struct Diagnostic {
 	std::string message;
 
 	[[nodiscard]] std::string format() const;
-};
-
-using PropertyValue = std::variant<std::string, bool, std::int64_t, std::vector<std::string>>;
-using PropertyMap = std::map<std::string, PropertyValue, std::less<>>;
-
-class RegexPattern {
-public:
-	[[nodiscard]] static util::Result<RegexPattern, std::string> compile(std::string_view pattern);
-
-	[[nodiscard]] bool matches(std::string_view text) const;
-
-	[[nodiscard]] std::string_view rawPattern() const noexcept {
-		return raw;
-	}
-
-private:
-	RegexPattern(std::string rawPatternText, std::shared_ptr<const re2::RE2> compiledRegex);
-
-	std::string raw;
-	std::shared_ptr<const re2::RE2> regex;
 };
 
 struct GitConfig {
@@ -89,5 +67,9 @@ struct Config {
 	std::vector<StyleRule> styles;
 	std::map<std::string, CommentStyleDefinition, std::less<>> commentStyles;
 };
+
+/// Builds a StyleRegistry populated with built-in defaults plus all custom styles
+/// and [[style]] rules from the loaded configuration.
+[[nodiscard]] style::StyleRegistry buildStyleRegistry(const Config& config);
 
 } // namespace rightstamp::config

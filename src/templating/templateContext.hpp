@@ -1,7 +1,7 @@
 #pragma once
 
-#include "config/config.hpp"
 #include "templating/templateValue.hpp"
+#include "util/propertyValue.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -25,7 +25,7 @@ struct BuiltinVars {
 
 class TemplateContext {
 public:
-	[[nodiscard]] static TemplateContext build(const BuiltinVars& builtins, const config::PropertyMap& props = {});
+	[[nodiscard]] static TemplateContext build(const BuiltinVars& builtins, const util::PropertyMap& props = {});
 
 	void setBuiltin(std::string name, TemplateValue value);
 	void setProp(std::string name, TemplateValue value);

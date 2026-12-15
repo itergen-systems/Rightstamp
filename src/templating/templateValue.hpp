@@ -1,6 +1,6 @@
 #pragma once
 
-#include "config/config.hpp"
+#include "util/propertyValue.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -26,7 +26,7 @@ public:
 		return TemplateValue{};
 	}
 
-	[[nodiscard]] static TemplateValue fromPropertyValue(const config::PropertyValue& prop);
+	[[nodiscard]] static TemplateValue fromPropertyValue(const util::PropertyValue& prop);
 
 	[[nodiscard]] bool isUndefined() const noexcept {
 		return std::holds_alternative<std::monostate>(storage);

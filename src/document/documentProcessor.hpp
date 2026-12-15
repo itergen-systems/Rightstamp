@@ -1,7 +1,7 @@
 #pragma once
 
-#include "config/config.hpp"
 #include "style/styleRegistry.hpp"
+#include "util/regexPattern.hpp"
 
 #include <optional>
 #include <span>
@@ -23,7 +23,7 @@ struct ProcessRequest {
 	std::string_view content;
 	std::optional<style::ResolvedStyle> resolvedStyle;
 	std::string_view renderedHeader;
-	std::span<const config::RegexPattern> replaces;
+	std::span<const util::RegexPattern> replaces;
 };
 
 struct DocumentResult {

@@ -123,8 +123,8 @@ std::string normalizeForYearComparison(std::string_view text) {
 	return joined;
 }
 
-bool matchesAnyReplace(const style::ExtractedComment& extracted, std::span<const config::RegexPattern> replaces) {
-	return std::any_of(replaces.begin(), replaces.end(), [&extracted](const config::RegexPattern& pattern) {
+bool matchesAnyReplace(const style::ExtractedComment& extracted, std::span<const util::RegexPattern> replaces) {
+	return std::any_of(replaces.begin(), replaces.end(), [&extracted](const util::RegexPattern& pattern) {
 		return pattern.matches(extracted.rawText) || pattern.matches(extracted.strippedText);
 	});
 }

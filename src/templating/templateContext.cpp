@@ -1,6 +1,6 @@
 #include "templating/templateContext.hpp"
 
-#include "config/pathMatcher.hpp"
+#include "util/pathUtil.hpp"
 
 #include <cstddef>
 #include <string>
@@ -9,14 +9,14 @@
 
 namespace rightstamp::templating {
 
-TemplateContext TemplateContext::build(const BuiltinVars& builtinVars, const config::PropertyMap& propMap) {
+TemplateContext TemplateContext::build(const BuiltinVars& builtinVars, const util::PropertyMap& propMap) {
 	TemplateContext ctx;
 
 	for (const auto& [key, val] : propMap) {
 		ctx.setProp(key, TemplateValue::fromPropertyValue(val));
 	}
 
-	const std::string normalizedPath = config::normalizeRepoPath(builtinVars.repoRelativePath);
+	const std::string normalizedPath = util::normalizeRepoPath(builtinVars.repoRelativePath);
 	std::string dir;
 	std::string filename = normalizedPath;
 

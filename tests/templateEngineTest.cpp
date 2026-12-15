@@ -8,10 +8,10 @@
 #include <string_view>
 #include <vector>
 
-using rightstamp::config::PropertyMap;
 using rightstamp::templating::BuiltinVars;
 using rightstamp::templating::Template;
 using rightstamp::templating::TemplateContext;
+using rightstamp::util::PropertyMap;
 
 namespace {
 

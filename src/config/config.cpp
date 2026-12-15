@@ -1,12 +1,7 @@
 #include "config/config.hpp"
 
-#include <re2/re2.h>
-
-#include <memory>
 #include <sstream>
 #include <string>
-#include <string_view>
-#include <utility>
 
 namespace rightstamp::config {
 
@@ -28,28 +23,18 @@ std::string Diagnostic::format() const {
 	return out.str();
 }
 
-RegexPattern::RegexPattern(std::string rawPatternText, std::shared_ptr<const re2::RE2> compiledRegex)
-	: raw(std::move(rawPatternText)), regex(std::move(compiledRegex)) {}
+style::StyleRegistry buildStyleRegistry(const Config& config) {
+	style::StyleRegistry registry = style::StyleRegistry::withDefaults();
 
-util::Result<RegexPattern, std::string> RegexPattern::compile(std::string_view pattern) {
-	if (pattern.empty()) {
-		return util::Result<RegexPattern, std::string>::err("regex pattern cannot be empty");
+	for (const auto& [name, custom] : config.commentStyles) {
+		registry.registerCustomStyle(style::CommentStyle{custom.name, custom.open, custom.line, custom.close});
 	}
 
-	re2::RE2::Options options;
-	options.set_log_errors(false);
-
-	auto compiled = std::make_shared<re2::RE2>(pattern, options);
-	if (!compiled->ok()) {
-		return util::Result<RegexPattern, std::string>::err("invalid regex '" + std::string{pattern} +
-															"': " + compiled->error());
+	for (const StyleRule& rule : config.styles) {
+		registry.addRule(rule.extensions, rule.filenames, rule.style, rule.accept);
 	}
 
-	return util::Result<RegexPattern, std::string>::ok(RegexPattern{std::string{pattern}, std::move(compiled)});
-}
-
-bool RegexPattern::matches(std::string_view text) const {
-	return re2::RE2::PartialMatch(text, *regex);
+	return registry;
 }
 
 } // namespace rightstamp::config

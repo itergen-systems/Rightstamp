@@ -9,7 +9,7 @@
 
 namespace rightstamp::templating {
 
-TemplateValue TemplateValue::fromPropertyValue(const config::PropertyValue& prop) {
+TemplateValue TemplateValue::fromPropertyValue(const util::PropertyValue& prop) {
 	return std::visit(
 		[](const auto& val) -> TemplateValue {
 			return TemplateValue{val};

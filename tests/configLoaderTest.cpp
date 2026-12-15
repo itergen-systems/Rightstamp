@@ -119,6 +119,14 @@ close = " *)"
 	REQUIRE(cfg.commentStyles.at("custom_sql").line == "-- ");
 	REQUIRE(cfg.commentStyles.at("custom_block").open == "(*");
 	REQUIRE(cfg.commentStyles.at("custom_block").close == " *)");
+
+	const auto styleRegistry = rightstamp::config::buildStyleRegistry(cfg);
+	const auto phpStyle = styleRegistry.resolveForPath("src/index.php");
+	REQUIRE(phpStyle.has_value());
+	REQUIRE(phpStyle->primary.name == "slashstar");
+	const auto makeStyle = styleRegistry.resolveForPath("Makefile");
+	REQUIRE(makeStyle.has_value());
+	REQUIRE(makeStyle->primary.name == "slashstar");
 }
 
 TEST_CASE("loadConfigFromFile resolves relative license file templates", "[config][loader]") {

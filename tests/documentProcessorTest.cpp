@@ -1,6 +1,6 @@
-#include "config/config.hpp"
 #include "document/documentProcessor.hpp"
 #include "style/styleRegistry.hpp"
+#include "util/regexPattern.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -8,12 +8,12 @@
 #include <string_view>
 #include <vector>
 
-using rightstamp::config::RegexPattern;
 using rightstamp::document::DocumentStatus;
 using rightstamp::document::processDocument;
 using rightstamp::document::ProcessRequest;
 using rightstamp::style::CommentStyle;
 using rightstamp::style::ResolvedStyle;
+using rightstamp::util::RegexPattern;
 
 namespace {
 

@@ -1,4 +1,3 @@
-#include "config/configLoader.hpp"
 #include "style/commentStyle.hpp"
 #include "style/styleRegistry.hpp"
 
@@ -8,7 +7,6 @@
 #include <string_view>
 #include <vector>
 
-using rightstamp::config::loadConfigFromString;
 using rightstamp::style::CommentStyle;
 using rightstamp::style::extractLeadingComment;
 using rightstamp::style::StyleRegistry;
@@ -109,29 +107,12 @@ TEST_CASE("extractLeadingComment handles block openers, JetBrains banners, and l
 }
 
 TEST_CASE("StyleRegistry resolves built-in defaults, user overrides, and unsupported files", "[style]") {
-	constexpr std::string_view tomlText = R"toml(
-[[license]]
-name = "main"
-includes = ["**/*"]
-text = "Copyright"
-
-[[style]]
-extensions = ["cpp", "hpp"]
-style = "doubleslash"
-
-[[style]]
-filenames = ["CustomBuild"]
-style = "custom_ocaml"
-
-[comment_styles.custom_ocaml]
-open = "(*"
-line = " * "
-close = " *)"
-)toml";
-
-	const auto loaded = loadConfigFromString(tomlText);
-	REQUIRE(loaded.hasValue());
-	const auto registry = StyleRegistry::fromConfig(loaded.value());
+	auto registry = StyleRegistry::withDefaults();
+	registry.registerCustomStyle(CommentStyle{"custom_ocaml", "(*", " * ", " *)"});
+	const std::vector<std::string> cppExts{"cpp", "hpp"};
+	registry.addRule(cppExts, {}, "doubleslash");
+	const std::vector<std::string> customFiles{"CustomBuild"};
+	registry.addRule({}, customFiles, "custom_ocaml");
 
 	SECTION("C-family built-in defaults to slashstar accepting slashstar/javadoc/doubleslash") {
 		const auto php = registry.resolveForPath("src/index.php");

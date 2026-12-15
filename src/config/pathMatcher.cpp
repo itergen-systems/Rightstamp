@@ -283,38 +283,6 @@ util::Result<std::shared_ptr<const re2::RE2>, std::string> compileRe2(std::strin
 
 } // namespace
 
-std::string normalizeRepoPath(std::string_view path) {
-	std::string result;
-	result.reserve(path.size());
-
-	std::size_t index = 0;
-	while (index < path.size()) {
-		while (index < path.size() && (path[index] == '/' || path[index] == '\\')) {
-			++index;
-		}
-		if (index >= path.size()) {
-			break;
-		}
-
-		const std::size_t segStart = index;
-		while (index < path.size() && path[index] != '/' && path[index] != '\\') {
-			++index;
-		}
-
-		const std::string_view segment = path.substr(segStart, index - segStart);
-		if (segment == ".") {
-			continue;
-		}
-
-		if (!result.empty()) {
-			result.push_back('/');
-		}
-		result.append(segment);
-	}
-
-	return result;
-}
-
 PathMatcher::PathMatcher(std::string rawPatternText, PatternKind kindValue, std::shared_ptr<const re2::RE2> compiledRegex)
 	: raw(std::move(rawPatternText)), patternKind(kindValue), regex(std::move(compiledRegex)) {}
 

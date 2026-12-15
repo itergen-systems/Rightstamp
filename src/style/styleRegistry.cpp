@@ -1,11 +1,12 @@
 #include "style/styleRegistry.hpp"
 
-#include "config/pathMatcher.hpp"
+#include "util/pathUtil.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <initializer_list>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -63,16 +64,11 @@ bool isBuiltinCommentStyle(std::string_view name) {
 	});
 }
 
-StyleRegistry StyleRegistry::fromConfig(const config::Config& config) {
+StyleRegistry StyleRegistry::withDefaults() {
 	StyleRegistry registry;
 
 	for (const CommentStyle& builtin : builtinCommentStyles()) {
 		registry.definitions.insert_or_assign(builtin.name, builtin);
-	}
-
-	for (const auto& [name, custom] : config.commentStyles) {
-		registry.definitions.insert_or_assign(
-			name, CommentStyle{custom.name, custom.open, custom.line, custom.close});
 	}
 
 	const auto registerBuiltinExts = [&](std::initializer_list<std::string_view> exts,
@@ -93,9 +89,9 @@ StyleRegistry StyleRegistry::fromConfig(const config::Config& config) {
 
 	// C-family defaults: slashstar primary, accepting slashstar, javadoc, doubleslash
 	registerBuiltinExts(
-		{"c",     "h",     "cc",    "hh",   "cpp",  "hpp",  "cxx",   "hxx",    "ixx",  "cppm", "cs",
-		 "java",  "js",    "jsx",   "mjs",  "cjs",  "ts",   "tsx",   "mts",    "cts",  "php",  "go",
-		 "rs",    "swift", "kt",    "kts",  "scala", "css", "scss",  "less",   "dart", "groovy",
+		{"c",      "h",     "cc",    "hh",   "cpp",  "hpp",  "cxx",   "hxx",    "ixx",  "cppm", "cs",
+		 "java",   "js",    "jsx",   "mjs",  "cjs",  "ts",   "tsx",   "mts",    "cts",  "php",  "go",
+		 "rs",     "swift", "kt",    "kts",  "scala", "css", "scss",  "less",   "dart", "groovy",
 		 "gradle", "proto"},
 		"slashstar",
 		{"slashstar", "javadoc", "doubleslash"});
@@ -124,25 +120,31 @@ StyleRegistry StyleRegistry::fromConfig(const config::Config& config) {
 	// Windows batch defaults
 	registerBuiltinExts({"bat", "cmd"}, "bat", {"bat"});
 
-	// User [[style]] overrides (first matching user rule wins per filename/extension)
-	for (const config::StyleRule& rule : config.styles) {
-		std::vector<std::string> acceptList = rule.accept;
-		if (acceptList.empty()) {
-			acceptList.push_back(rule.style);
-		} else if (std::find(acceptList.begin(), acceptList.end(), rule.style) == acceptList.end()) {
-			acceptList.insert(acceptList.begin(), rule.style);
-		}
+	return registry;
+}
 
-		const MappingEntry entry{rule.style, std::move(acceptList)};
-		for (const std::string& filename : rule.filenames) {
-			registry.userFilenames.try_emplace(filename, entry);
-		}
-		for (const std::string& ext : rule.extensions) {
-			registry.userExtensions.try_emplace(toLowerAscii(ext), entry);
-		}
+void StyleRegistry::registerCustomStyle(CommentStyle style) {
+	std::string name = style.name;
+	definitions.insert_or_assign(std::move(name), std::move(style));
+}
+
+void StyleRegistry::addRule(std::span<const std::string> extensions,
+							std::span<const std::string> filenames,
+							std::string primaryStyle,
+							std::vector<std::string> acceptStyles) {
+	if (acceptStyles.empty()) {
+		acceptStyles.push_back(primaryStyle);
+	} else if (std::find(acceptStyles.begin(), acceptStyles.end(), primaryStyle) == acceptStyles.end()) {
+		acceptStyles.insert(acceptStyles.begin(), primaryStyle);
 	}
 
-	return registry;
+	const MappingEntry entry{std::move(primaryStyle), std::move(acceptStyles)};
+	for (const std::string& filename : filenames) {
+		userFilenames.try_emplace(filename, entry);
+	}
+	for (const std::string& ext : extensions) {
+		userExtensions.try_emplace(toLowerAscii(ext), entry);
+	}
 }
 
 std::optional<CommentStyle> StyleRegistry::findStyleDefinition(std::string_view name) const {
@@ -187,7 +189,7 @@ std::optional<ResolvedStyle> StyleRegistry::buildResolvedStyle(const MappingEntr
 }
 
 std::optional<ResolvedStyle> StyleRegistry::resolveForPath(std::string_view repoRelativePath) const {
-	const std::string normalized = config::normalizeRepoPath(repoRelativePath);
+	const std::string normalized = util::normalizeRepoPath(repoRelativePath);
 	if (normalized.empty()) {
 		return std::nullopt;
 	}
