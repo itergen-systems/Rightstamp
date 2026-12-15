@@ -1,0 +1,108 @@
+# OS
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Editors/IDEs
+.vs/
+.vscode/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.userprefs
+*.rsuser
+*.sln
+*.slnx
+*.slnLaunch
+*.vcxproj.user
+*.code-workspace
+*.local.*
+*.iml
+qodana.yaml
+.claude/
+dev/
+.local/
+CLAUDE.local.md
+
+# JetBrains: share inspection profiles and scopes, ignore the rest. Git cannot re-include a path
+# whose parent directory is excluded, so the root .idea/ is un-excluded and only its contents are
+# ignored; a nested .idea/ (a subfolder opened as its own project) is ignored outright.
+.idea/
+!/.idea/
+/.idea/*
+!/.idea/inspectionProfiles/
+!/.idea/scopes/
+!/.idea/.name
+
+# C++ / Build
+build/
+out/
+cmake-build-*/
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+Testing/
+.cache/
+vcpkg_installed/
+*.o
+*.obj
+*.lo
+*.slo
+*.d
+*.a
+*.la
+*.lai
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+*.app
+*.pdb
+*.ilk
+*.exp
+*.idb
+*.pch
+*.gch
+*.cache
+
+# Coverage and profiling
+*.gcda
+*.gcno
+*.gcov
+*.profraw
+*.profdata
+coverage/
+coverage*.xml
+
+# Secrets
+.env
+*.env
+*.key
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+*.bak
+*.backup
+*.old
+.old/
+
+# Archives
+*.tgz
+*.tar.gz
+*.zip
+*.rar
+
+# Local databases
+*.sqlite
+*.db

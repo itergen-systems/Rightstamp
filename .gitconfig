@@ -1,0 +1,22 @@
+# Shared repository git settings. Git never reads config from a tracked file on its own - if it
+# did, cloning a hostile repository would execute its code - so each clone opts in once with:
+#
+#     git config --local include.path ../.gitconfig
+#
+# The path is relative to .git/, so it resolves to this file. After that one command, anything
+# added here reaches every clone on the next pull, with no further action from anybody.
+#
+# Only settings that are correct for EVERY developer belong here. Machine state (filemode,
+# ignorecase, remotes, branch tracking) and personal identity (user.signingkey,
+# credential.username) stay in the local .git/config where git put them.
+
+[core]
+	hooksPath = .github/hooks
+
+[commit]
+	gpgSign = true
+
+# Every commit to this repository is signed, so signing is not a per-developer preference. Set your
+# own key locally - it is the one half of this that cannot be shared:
+#
+#     git config --local user.signingkey <your-key-id>
