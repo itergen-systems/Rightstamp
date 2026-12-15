@@ -3,9 +3,12 @@ find_package(Catch2 3 CONFIG REQUIRED)
 add_executable(rightstamp_tests
 	configDiscoveryTest.cpp
 	configLoaderTest.cpp
+	documentProcessorTest.cpp
 	pathMatcherTest.cpp
+	preambleTest.cpp
 	scopeResolverTest.cpp
 	smokeTest.cpp
+	styleRegistryTest.cpp
 )
 
 target_link_libraries(rightstamp_tests

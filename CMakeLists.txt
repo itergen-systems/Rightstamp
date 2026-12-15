@@ -57,7 +57,15 @@ add_library(rightstamp_lib STATIC
 	src/config/pathMatcher.hpp
 	src/config/scopeResolver.cpp
 	src/config/scopeResolver.hpp
+	src/document/documentProcessor.cpp
+	src/document/documentProcessor.hpp
+	src/document/preamble.cpp
+	src/document/preamble.hpp
 	src/git/historyProvider.hpp
+	src/style/commentStyle.cpp
+	src/style/commentStyle.hpp
+	src/style/styleRegistry.cpp
+	src/style/styleRegistry.hpp
 	src/util/result.hpp
 )
 

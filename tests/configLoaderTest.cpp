@@ -228,4 +228,44 @@ file = "does-not-exist.txt"
 		REQUIRE(result.error().size() == 1);
 		REQUIRE(result.error()[0].key == "file");
 	}
+
+	SECTION("unknown style names in [[style]] fail validation while custom styles pass") {
+		constexpr std::string_view unknownStyleToml = R"toml(
+[[license]]
+name = "main"
+includes = ["**/*"]
+text = "Copyright"
+
+[[style]]
+extensions = ["php"]
+style = "slashstarr"
+accept = ["slashstar", "nonexistent"]
+)toml";
+
+		const auto bad = rightstamp::config::loadConfigFromString(unknownStyleToml);
+		REQUIRE_FALSE(bad.hasValue());
+		REQUIRE(bad.error().size() == 2);
+		REQUIRE(bad.error()[0].key == "style");
+		REQUIRE(bad.error()[1].key == "accept[1]");
+
+		// Custom style declared AFTER [[style]] must still validate cleanly
+		constexpr std::string_view customOrderToml = R"toml(
+[[license]]
+name = "main"
+includes = ["**/*"]
+text = "Copyright"
+
+[[style]]
+extensions = ["ml"]
+style = "ocaml"
+
+[comment_styles.ocaml]
+open = "(*"
+line = " * "
+close = " *)"
+)toml";
+
+		const auto ok = rightstamp::config::loadConfigFromString(customOrderToml);
+		REQUIRE(ok.hasValue());
+	}
 }

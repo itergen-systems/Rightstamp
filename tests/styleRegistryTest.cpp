@@ -1,0 +1,180 @@
+#include "config/configLoader.hpp"
+#include "style/commentStyle.hpp"
+#include "style/styleRegistry.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+using rightstamp::config::loadConfigFromString;
+using rightstamp::style::CommentStyle;
+using rightstamp::style::extractLeadingComment;
+using rightstamp::style::StyleRegistry;
+
+TEST_CASE("CommentStyle formats block and line styles without trailing spaces on blank lines", "[style]") {
+	SECTION("slashstar always renders multi-line, even for single-line text") {
+		const CommentStyle slashstar{"slashstar", "/*", " * ", " */"};
+		REQUIRE(slashstar.format("Copyright (c) 2026 Itergen Systems Ltd.") ==
+				"/*\n"
+				" * Copyright (c) 2026 Itergen Systems Ltd.\n"
+				" */");
+	}
+
+	SECTION("slashstar omits trailing spaces on internal blank lines and trims trailing newlines") {
+		const CommentStyle slashstar{"slashstar", "/*", " * ", " */"};
+		REQUIRE(slashstar.format("Line 1\n\nLine 2\n\n") ==
+				"/*\n"
+				" * Line 1\n"
+				" *\n"
+				" * Line 2\n"
+				" */");
+	}
+
+	SECTION("doubleslash formats line comments and respects CRLF") {
+		const CommentStyle doubleslash{"doubleslash", "", "// ", ""};
+		REQUIRE(doubleslash.format("Line 1\n\nLine 2\n", "\r\n") == "// Line 1\r\n//\r\n// Line 2");
+	}
+
+	SECTION("html block comment omits indentation on blank lines") {
+		const CommentStyle html{"html", "<!--", "  ", "-->"};
+		REQUIRE(html.format("Line 1\n\nLine 2") ==
+				"<!--\n"
+				"  Line 1\n"
+				"\n"
+				"  Line 2\n"
+				"-->");
+	}
+}
+
+TEST_CASE("extractLeadingComment handles block openers, JetBrains banners, and line blocks", "[style]") {
+	const std::vector<CommentStyle> cFamily{
+		CommentStyle{"slashstar", "/*", " * ", " */"},
+		CommentStyle{"javadoc", "/**", " * ", " */"},
+		CommentStyle{"doubleslash", "", "// ", ""},
+	};
+
+	SECTION("distinguishes javadoc (/**) before slashstar (/*)") {
+		constexpr std::string_view text =
+			"/**\n"
+			" * Copyright (c) 2024 Acme.\n"
+			" */\n"
+			"int x = 0;\n";
+		const auto extracted = extractLeadingComment(text, 0, cFamily);
+		REQUIRE(extracted.has_value());
+		REQUIRE(extracted->styleName == "javadoc");
+		REQUIRE(extracted->strippedText == "Copyright (c) 2024 Acme.");
+	}
+
+	SECTION("strips decorative JetBrains star borders") {
+		constexpr std::string_view text =
+			"/**********************************\n"
+			" * Copyright (c) 2023 Acme.\n"
+			" * All rights reserved.\n"
+			" **********************************/\n"
+			"class Foo {};\n";
+		const auto extracted = extractLeadingComment(text, 0, cFamily);
+		REQUIRE(extracted.has_value());
+		REQUIRE(extracted->strippedText == "Copyright (c) 2023 Acme.\nAll rights reserved.");
+	}
+
+	SECTION("ignores inline block comments with code on the same line") {
+		constexpr std::string_view text = "/* @var int */ $x = 1;\n";
+		REQUIRE_FALSE(extractLeadingComment(text, 0, cFamily).has_value());
+	}
+
+	SECTION("stops line comment extraction at the first blank line") {
+		constexpr std::string_view text =
+			"// Copyright (c) 2025 Acme.\n"
+			"// All rights reserved.\n"
+			"\n"
+			"// Function docs\n"
+			"int main() {}\n";
+		const auto extracted = extractLeadingComment(text, 0, cFamily);
+		REQUIRE(extracted.has_value());
+		REQUIRE(extracted->styleName == "doubleslash");
+		REQUIRE(extracted->strippedText == "Copyright (c) 2025 Acme.\nAll rights reserved.");
+	}
+
+	SECTION("batch REM prefix matches case-insensitively and requires word boundary") {
+		const std::vector<CommentStyle> batStyles{CommentStyle{"bat", "", "REM ", ""}};
+
+		const auto ok = extractLeadingComment("rem Copyright 2026\n@echo off\n", 0, batStyles);
+		REQUIRE(ok.has_value());
+		REQUIRE(ok->strippedText == "Copyright 2026");
+
+		REQUIRE_FALSE(extractLeadingComment("REMOVE something\n", 0, batStyles).has_value());
+	}
+}
+
+TEST_CASE("StyleRegistry resolves built-in defaults, user overrides, and unsupported files", "[style]") {
+	constexpr std::string_view tomlText = R"toml(
+[[license]]
+name = "main"
+includes = ["**/*"]
+text = "Copyright"
+
+[[style]]
+extensions = ["cpp", "hpp"]
+style = "doubleslash"
+
+[[style]]
+filenames = ["CustomBuild"]
+style = "custom_ocaml"
+
+[comment_styles.custom_ocaml]
+open = "(*"
+line = " * "
+close = " *)"
+)toml";
+
+	const auto loaded = loadConfigFromString(tomlText);
+	REQUIRE(loaded.hasValue());
+	const auto registry = StyleRegistry::fromConfig(loaded.value());
+
+	SECTION("C-family built-in defaults to slashstar accepting slashstar/javadoc/doubleslash") {
+		const auto php = registry.resolveForPath("src/index.php");
+		REQUIRE(php.has_value());
+		REQUIRE(php->primary.name == "slashstar");
+		REQUIRE(php->accept.size() == 3);
+	}
+
+	SECTION("built-in filename and extension mappings work across languages") {
+		const auto makefile = registry.resolveForPath("sub/Makefile");
+		REQUIRE(makefile.has_value());
+		REQUIRE(makefile->primary.name == "hash");
+
+		const auto cmake = registry.resolveForPath("CMakeLists.txt");
+		REQUIRE(cmake.has_value());
+		REQUIRE(cmake->primary.name == "hash");
+
+		const auto html = registry.resolveForPath("web/index.HTML");
+		REQUIRE(html.has_value());
+		REQUIRE(html->primary.name == "html");
+
+		const auto sql = registry.resolveForPath("db/schema.sql");
+		REQUIRE(sql.has_value());
+		REQUIRE(sql->primary.name == "sql");
+	}
+
+	SECTION("user [[style]] overrides built-ins and omitted accept defaults to [style]") {
+		const auto cpp = registry.resolveForPath("src/app.CPP");
+		REQUIRE(cpp.has_value());
+		REQUIRE(cpp->primary.name == "doubleslash");
+		REQUIRE(cpp->accept.size() == 1);
+		REQUIRE(cpp->accept[0].name == "doubleslash");
+
+		const auto custom = registry.resolveForPath("tools/CustomBuild");
+		REQUIRE(custom.has_value());
+		REQUIRE(custom->primary.name == "custom_ocaml");
+		REQUIRE(custom->primary.open == "(*");
+	}
+
+	SECTION("unsupported extensions and dotfiles return nullopt") {
+		REQUIRE_FALSE(registry.resolveForPath("package.json").has_value());
+		REQUIRE_FALSE(registry.resolveForPath("Cargo.lock").has_value());
+		REQUIRE_FALSE(registry.resolveForPath(".gitignore").has_value());
+		REQUIRE_FALSE(registry.resolveForPath("notes.unknownext").has_value());
+	}
+}

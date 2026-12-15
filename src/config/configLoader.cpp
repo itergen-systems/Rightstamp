@@ -1,5 +1,7 @@
 #include "config/configLoader.hpp"
 
+#include "style/styleRegistry.hpp"
+
 #include <toml++/toml.hpp>
 
 #include <algorithm>
@@ -581,6 +583,31 @@ util::Result<Config, std::vector<Diagnostic>> loadConfigFromString(
 						  "license",
 						  std::nullopt,
 						  "configuration must define at least one [[license]] block");
+		}
+	}
+
+	for (std::size_t i = 0; i < config.styles.size(); ++i) {
+		const StyleRule& styleRule = config.styles[i];
+		const std::string section = "style[" + std::to_string(i) + "]";
+		const auto isKnownStyle = [&](std::string_view styleName) {
+			return style::isBuiltinCommentStyle(styleName) || config.commentStyles.contains(styleName);
+		};
+
+		if (!styleRule.style.empty() && !isKnownStyle(styleRule.style)) {
+			addDiagnostic(diagnostics,
+						  section,
+						  "style",
+						  std::nullopt,
+						  "unknown comment style '" + styleRule.style + "'");
+		}
+		for (std::size_t j = 0; j < styleRule.accept.size(); ++j) {
+			if (!isKnownStyle(styleRule.accept[j])) {
+				addDiagnostic(diagnostics,
+							  section,
+							  "accept[" + std::to_string(j) + "]",
+							  std::nullopt,
+							  "unknown comment style '" + styleRule.accept[j] + "'");
+			}
 		}
 	}
 
