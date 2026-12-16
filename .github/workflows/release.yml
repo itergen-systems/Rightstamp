@@ -1,0 +1,382 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Explicit version (strict X.Y.Z, or X.Y.Z-rc.N for a pre-release) - leave empty for automatic SemVer'
+        required: false
+        type: string
+        default: ''
+      skip_gates:
+        description: 'Skip Lint and Build & Test quality gates (manual override emergency use only)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Resolve release version
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.resolve.outputs.should_release }}
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      prerelease: ${{ steps.resolve.outputs.prerelease }}
+      previous_tag: ${{ steps.resolve.outputs.previous_tag }}
+      commit: ${{ github.sha }}
+
+    steps:
+      - name: Checkout repository (full history and tags)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Resolve next SemVer and release notes
+        id: resolve
+        env:
+          INPUT_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '' }}
+        run: python3 .github/scripts/resolve-release.py --notes-out "${RUNNER_TEMP}/release-notes.md"
+
+      - name: Upload release notes artifact
+        if: steps.resolve.outputs.should_release == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes.md
+          if-no-files-found: error
+          retention-days: 1
+
+  lint:
+    name: Quality gate (Lint)
+    needs: [plan]
+    if: needs.plan.outputs.should_release == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.skip_gates)
+    uses: ./.github/workflows/lint.yml
+
+  test:
+    name: Quality gate (Build & Test)
+    needs: [plan]
+    if: needs.plan.outputs.should_release == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.skip_gates)
+    uses: ./.github/workflows/build-and-test.yml
+
+  build-release:
+    name: Build (${{ matrix.target }})
+    needs: [plan, lint, test]
+    if: >-
+      !cancelled()
+      && needs.plan.outputs.should_release == 'true'
+      && (needs.lint.result == 'success' || needs.lint.result == 'skipped')
+      && (needs.test.result == 'success' || needs.test.result == 'skipped')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-latest
+            preset: release
+            vcpkg_triplet: x64-linux
+            archive_ext: tar.gz
+            cmake_args: -DRIGHTSTAMP_STATIC_STDLIB=ON
+          - target: linux-aarch64
+            os: ubuntu-latest
+            preset: release
+            vcpkg_triplet: arm64-linux
+            archive_ext: tar.gz
+            cmake_args: >-
+              -DRIGHTSTAMP_STATIC_STDLIB=ON
+              -DCMAKE_SYSTEM_NAME=Linux
+              -DCMAKE_SYSTEM_PROCESSOR=aarch64
+              -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc
+              -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++
+          - target: macos-arm64
+            os: macos-latest
+            preset: release
+            vcpkg_triplet: arm64-osx
+            archive_ext: tar.gz
+            cmake_args: -DCMAKE_OSX_ARCHITECTURES=arm64
+          - target: macos-x86_64
+            os: macos-latest
+            preset: release
+            vcpkg_triplet: x64-osx
+            archive_ext: tar.gz
+            cmake_args: -DCMAKE_OSX_ARCHITECTURES=x86_64
+          - target: windows-x86_64
+            os: windows-latest
+            preset: release-windows
+            vcpkg_triplet: x64-windows-static
+            msvc_arch: x64
+            archive_ext: zip
+            cmake_args: ''
+          - target: windows-arm64
+            os: windows-latest
+            preset: release-windows
+            vcpkg_triplet: arm64-windows-static
+            msvc_arch: amd64_arm64
+            archive_ext: zip
+            cmake_args: -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=ARM64
+
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+
+      - name: Configure MSVC environment (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          pkgs=(ninja-build pkg-config file)
+          if [ "${{ matrix.target }}" = "linux-aarch64" ]; then
+            pkgs+=(g++-aarch64-linux-gnu qemu-user)
+          fi
+          sudo apt-get update && sudo apt-get install -y "${pkgs[@]}"
+
+      - name: Install build tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja pkg-config
+
+      - name: Resolve VCPKG_ROOT
+        shell: bash
+        run: |
+          if [ -z "${VCPKG_ROOT:-}" ] && [ -n "${VCPKG_INSTALLATION_ROOT:-}" ]; then
+            echo "VCPKG_ROOT=${VCPKG_INSTALLATION_ROOT}" >> "$GITHUB_ENV"
+          fi
+          echo "VCPKG_BINARY_SOURCES=clear;files,${RUNNER_TEMP}/vcpkg-cache,readwrite" >> "$GITHUB_ENV"
+          mkdir -p "${RUNNER_TEMP}/vcpkg-cache"
+
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ matrix.vcpkg_triplet }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ matrix.vcpkg_triplet }}-
+            vcpkg-${{ runner.os }}-
+
+      - name: Configure static release binary
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          cmake --preset "${{ matrix.preset }}" \
+            -B "build/release-${{ matrix.target }}" \
+            -DVCPKG_TARGET_TRIPLET="${{ matrix.vcpkg_triplet }}" \
+            -DRIGHTSTAMP_VERSION_OVERRIDE="${RELEASE_VERSION}" \
+            ${{ matrix.cmake_args }}
+
+      - name: Build static release binary
+        run: cmake --build "build/release-${{ matrix.target }}"
+
+      - name: Verify standalone release binary
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          bin_dir="build/release-${TARGET}/bin"
+          expected="rightstamp ${RELEASE_VERSION}"
+
+          case "${TARGET}" in
+            windows-x86_64)
+              if ls "${bin_dir}"/*.dll >/dev/null 2>&1; then
+                echo "error: unexpected sidecar DLLs in ${bin_dir}" >&2
+                ls -la "${bin_dir}"
+                exit 1
+              fi
+              MSYS_NO_PATHCONV=1 dumpbin -headers "${bin_dir}/rightstamp.exe" | grep -q "8664 machine (x64)"
+              actual=$("${bin_dir}/rightstamp.exe" --version | tr -d '\r')
+              [ "${actual}" = "${expected}" ] || { echo "error: expected '${expected}', got '${actual}'" >&2; exit 1; }
+              ;;
+            windows-arm64)
+              if ls "${bin_dir}"/*.dll >/dev/null 2>&1; then
+                echo "error: unexpected sidecar DLLs in ${bin_dir}" >&2
+                ls -la "${bin_dir}"
+                exit 1
+              fi
+              MSYS_NO_PATHCONV=1 dumpbin -headers "${bin_dir}/rightstamp.exe" | grep -q "AA64 machine (ARM64)"
+              ;;
+            linux-x86_64)
+              file "${bin_dir}/rightstamp" | grep -q "x86-64"
+              if ldd "${bin_dir}/rightstamp" | grep -q "libstdc++"; then
+                echo "error: libstdc++ must be linked statically on Linux release binaries" >&2
+                ldd "${bin_dir}/rightstamp"
+                exit 1
+              fi
+              actual=$("${bin_dir}/rightstamp" --version)
+              [ "${actual}" = "${expected}" ] || { echo "error: expected '${expected}', got '${actual}'" >&2; exit 1; }
+              ;;
+            linux-aarch64)
+              file "${bin_dir}/rightstamp" | grep -q "ARM aarch64"
+              if aarch64-linux-gnu-readelf -d "${bin_dir}/rightstamp" | grep -q "libstdc++"; then
+                echo "error: libstdc++ must be linked statically on Linux release binaries" >&2
+                aarch64-linux-gnu-readelf -d "${bin_dir}/rightstamp"
+                exit 1
+              fi
+              actual=$(qemu-aarch64 -L /usr/aarch64-linux-gnu "${bin_dir}/rightstamp" --version)
+              [ "${actual}" = "${expected}" ] || { echo "error: expected '${expected}', got '${actual}'" >&2; exit 1; }
+              ;;
+            macos-arm64)
+              [ "$(lipo -archs "${bin_dir}/rightstamp")" = "arm64" ]
+              actual=$("${bin_dir}/rightstamp" --version)
+              [ "${actual}" = "${expected}" ] || { echo "error: expected '${expected}', got '${actual}'" >&2; exit 1; }
+              ;;
+            macos-x86_64)
+              [ "$(lipo -archs "${bin_dir}/rightstamp")" = "x86_64" ]
+              if arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+                actual=$(arch -x86_64 "${bin_dir}/rightstamp" --version)
+                [ "${actual}" = "${expected}" ] || { echo "error: expected '${expected}', got '${actual}'" >&2; exit 1; }
+              fi
+              ;;
+            *)
+              echo "error: unknown target '${TARGET}'" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Package release archive
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          ARCHIVE_EXT: ${{ matrix.archive_ext }}
+        run: |
+          bin_dir="build/release-${TARGET}/bin"
+          stage_dir="${RUNNER_TEMP}/stage-${TARGET}"
+          dist_dir="${RUNNER_TEMP}/dist"
+          rm -rf "${stage_dir}"
+          mkdir -p "${stage_dir}" "${dist_dir}"
+
+          archive_name="rightstamp-${RELEASE_VERSION}-${TARGET}.${ARCHIVE_EXT}"
+          archive_path="${dist_dir}/${archive_name}"
+
+          files=()
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            cp "${bin_dir}/rightstamp.exe" "${stage_dir}/rightstamp.exe"
+            files+=("rightstamp.exe")
+          else
+            install -m 0755 "${bin_dir}/rightstamp" "${stage_dir}/rightstamp"
+            files+=("rightstamp")
+          fi
+
+          for doc in README.md LICENSE; do
+            if [ -f "${doc}" ]; then
+              cp "${doc}" "${stage_dir}/${doc}"
+              files+=("${doc}")
+            fi
+          done
+
+          if [ "${ARCHIVE_EXT}" = "zip" ]; then
+            STAGE_DIR="${stage_dir}" ARCHIVE_PATH="${archive_path}" powershell.exe -NoProfile -Command \
+              'Compress-Archive -Path (Join-Path $env:STAGE_DIR "*") -DestinationPath $env:ARCHIVE_PATH -Force'
+          else
+            tar -C "${stage_dir}" -czf "${archive_path}" "${files[@]}"
+          fi
+
+      - name: Upload release archive artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-asset-${{ matrix.target }}
+          path: ${{ runner.temp }}/dist/rightstamp-${{ needs.plan.outputs.version }}-${{ matrix.target }}.${{ matrix.archive_ext }}
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Tag & Publish GitHub Release
+    needs: [plan, build-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Download release archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-asset-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Download release notes
+        uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+          path: release-meta
+
+      - name: Verify complete asset set and generate SHA256SUMS
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          expected_assets=(
+            "rightstamp-${RELEASE_VERSION}-linux-x86_64.tar.gz"
+            "rightstamp-${RELEASE_VERSION}-linux-aarch64.tar.gz"
+            "rightstamp-${RELEASE_VERSION}-macos-arm64.tar.gz"
+            "rightstamp-${RELEASE_VERSION}-macos-x86_64.tar.gz"
+            "rightstamp-${RELEASE_VERSION}-windows-x86_64.zip"
+            "rightstamp-${RELEASE_VERSION}-windows-arm64.zip"
+          )
+          for asset in "${expected_assets[@]}"; do
+            if [ ! -s "release-assets/${asset}" ]; then
+              echo "error: missing or empty release asset 'release-assets/${asset}'" >&2
+              ls -la release-assets
+              exit 1
+            fi
+          done
+
+          (
+            cd release-assets
+            sha256sum rightstamp-* | sort -k2 > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          cat release-assets/SHA256SUMS
+
+      - name: Attest build provenance
+        if: github.event.repository.visibility == 'public'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release-assets/*
+
+      - name: Push tag and create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+          IS_PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+        run: |
+          git tag "${RELEASE_TAG}" "${RELEASE_COMMIT}"
+          git push origin "refs/tags/${RELEASE_TAG}"
+
+          prerelease_args=()
+          if [ "${IS_PRERELEASE}" = "true" ]; then
+            prerelease_args+=(--prerelease)
+          fi
+
+          gh release create "${RELEASE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "${RELEASE_TAG}" \
+            --notes-file release-meta/release-notes.md \
+            "${prerelease_args[@]}" \
+            release-assets/*

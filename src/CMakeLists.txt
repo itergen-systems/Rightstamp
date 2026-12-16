@@ -13,12 +13,7 @@ add_library(rightstamp_lib STATIC
 )
 add_library(rightstamp::lib ALIAS rightstamp_lib)
 
-if(RIGHTSTAMP_VERSION_OVERRIDE STREQUAL "")
-	set(RIGHTSTAMP_EFFECTIVE_VERSION "${PROJECT_VERSION}")
-else()
-	set(RIGHTSTAMP_EFFECTIVE_VERSION "${RIGHTSTAMP_VERSION_OVERRIDE}")
-endif()
-target_compile_definitions(rightstamp_lib PUBLIC RIGHTSTAMP_VERSION="${RIGHTSTAMP_EFFECTIVE_VERSION}")
+target_compile_definitions(rightstamp_lib PUBLIC RIGHTSTAMP_VERSION="${RIGHTSTAMP_FULL_VERSION}")
 target_link_libraries(rightstamp_lib
 	PUBLIC
 		rightstamp::cli
@@ -30,6 +25,39 @@ target_link_libraries(rightstamp_lib
 add_executable(rightstamp
 	main.cpp
 )
+
+if(WIN32)
+	set(RIGHTSTAMP_ICON_PATH "${PROJECT_SOURCE_DIR}/res/rightstamp.ico")
+	if(DEFINED PROJECT_VERSION_TWEAK AND NOT "${PROJECT_VERSION_TWEAK}" STREQUAL "")
+		set(RIGHTSTAMP_VERSION_TWEAK "${PROJECT_VERSION_TWEAK}")
+	else()
+		set(RIGHTSTAMP_VERSION_TWEAK "0")
+	endif()
+
+	if("${RIGHTSTAMP_FULL_VERSION}" MATCHES "-")
+		set(RIGHTSTAMP_RC_PRERELEASE_FLAG "VS_FF_PRERELEASE")
+	else()
+		set(RIGHTSTAMP_RC_PRERELEASE_FLAG "0x0L")
+	endif()
+
+	string(TIMESTAMP RIGHTSTAMP_BUILD_YEAR "%Y" UTC)
+	if(RIGHTSTAMP_BUILD_YEAR GREATER 2026)
+		set(RIGHTSTAMP_COPYRIGHT_YEARS "2026-${RIGHTSTAMP_BUILD_YEAR}")
+	else()
+		set(RIGHTSTAMP_COPYRIGHT_YEARS "2026")
+	endif()
+
+	set(RIGHTSTAMP_GENERATED_RC "${CMAKE_CURRENT_BINARY_DIR}/rightstamp.rc")
+	configure_file(
+		"${PROJECT_SOURCE_DIR}/res/rightstamp.rc.in"
+		"${RIGHTSTAMP_GENERATED_RC}"
+		@ONLY
+	)
+	set_source_files_properties("${RIGHTSTAMP_GENERATED_RC}" PROPERTIES
+		OBJECT_DEPENDS "${RIGHTSTAMP_ICON_PATH}"
+	)
+	target_sources(rightstamp PRIVATE "${RIGHTSTAMP_GENERATED_RC}")
+endif()
 
 target_link_libraries(rightstamp
 	PRIVATE
