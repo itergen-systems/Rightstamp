@@ -52,8 +52,8 @@ std::optional<std::filesystem::path> findGitRoot(const std::filesystem::path& st
 	return std::nullopt;
 }
 
-util::Result<DiscoveredConfig, std::string>
-discoverConfig(const std::filesystem::path& startDir, const std::optional<std::filesystem::path>& explicitConfigPath) {
+util::Result<DiscoveredConfig, std::string> discoverConfig(
+    const std::filesystem::path& startDir, const std::optional<std::filesystem::path>& explicitConfigPath) {
 	if (explicitConfigPath.has_value()) {
 		std::filesystem::path candidate = *explicitConfigPath;
 		if (candidate.is_relative()) {
@@ -62,8 +62,8 @@ discoverConfig(const std::filesystem::path& startDir, const std::optional<std::f
 		candidate = resolveDirectory(candidate);
 
 		if (!isRegularFile(candidate)) {
-			return util::Result<DiscoveredConfig, std::string>::err("config file not found: '" + candidate.string() +
-			                                                        "'");
+			return util::Result<DiscoveredConfig, std::string>::err(
+			    "config file not found: '" + candidate.string() + "'");
 		}
 
 		const std::filesystem::path configDir = candidate.parent_path();
@@ -83,8 +83,8 @@ discoverConfig(const std::filesystem::path& startDir, const std::optional<std::f
 		}
 	}
 
-	return util::Result<DiscoveredConfig, std::string>::err("no rightstamp.toml or .rightstamp.toml found in '" +
-	                                                        searchDir.string() + "'");
+	return util::Result<DiscoveredConfig, std::string>::err(
+	    "no rightstamp.toml or .rightstamp.toml found in '" + searchDir.string() + "'");
 }
 
 } // namespace rightstamp::config

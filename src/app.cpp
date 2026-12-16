@@ -32,8 +32,8 @@ bool anyExplicitPathIsDirectory(const std::filesystem::path& workingDir, const s
 	return false;
 }
 
-void printReports(const engine::PipelineSummary& summary, cli::Verbosity verbosity, std::ostream& out,
-                  std::ostream& err) {
+void printReports(
+    const engine::PipelineSummary& summary, cli::Verbosity verbosity, std::ostream& out, std::ostream& err) {
 	for (const engine::FileReport& report : summary.reports) {
 		switch (report.status) {
 			case engine::FileStatus::Updated:
@@ -89,7 +89,7 @@ ExitCode run(std::span<const std::string_view> args, std::ostream& out, std::ost
 }
 
 ExitCode run(std::span<const std::string_view> args, const std::filesystem::path& workingDir, std::ostream& out,
-             std::ostream& err, std::optional<int> currentYearOverride) {
+    std::ostream& err, std::optional<int> currentYearOverride) {
 	auto parsed = cli::parseCliArgs(args);
 	if (!parsed) {
 		err << "rightstamp: " << parsed.error() << '\n';

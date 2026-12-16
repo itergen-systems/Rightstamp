@@ -100,7 +100,7 @@ bool isGoBuildTag(std::string_view line) {
 }
 
 std::optional<std::size_t> matchDelimitedTag(std::string_view text, std::size_t pos, std::string_view openPrefix,
-                                             std::string_view closeToken, bool requireSpaceOrCloseAfterPrefix) {
+    std::string_view closeToken, bool requireSpaceOrCloseAfterPrefix) {
 	const std::string_view remaining = text.substr(pos);
 	if (!istartsWithAscii(remaining, openPrefix)) {
 		return std::nullopt;

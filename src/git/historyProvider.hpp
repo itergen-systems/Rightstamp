@@ -25,8 +25,8 @@ class HistoryProvider {
 	HistoryProvider(HistoryProvider&&) = delete;
 	HistoryProvider& operator=(HistoryProvider&&) = delete;
 
-	[[nodiscard]] virtual util::Result<FileHistory, std::string>
-	fileHistory(std::string_view repoRelativePath) const = 0;
+	[[nodiscard]] virtual util::Result<FileHistory, std::string> fileHistory(
+	    std::string_view repoRelativePath) const = 0;
 
 	[[nodiscard]] virtual util::Result<bool, std::string> isShallowRepository() const = 0;
 

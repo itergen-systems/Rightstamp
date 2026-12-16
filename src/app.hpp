@@ -22,6 +22,6 @@ enum class ExitCode : std::uint8_t {
 [[nodiscard]] ExitCode run(std::span<const std::string_view> args, std::ostream& out, std::ostream& err);
 
 [[nodiscard]] ExitCode run(std::span<const std::string_view> args, const std::filesystem::path& workingDir,
-                           std::ostream& out, std::ostream& err, std::optional<int> currentYearOverride = std::nullopt);
+    std::ostream& out, std::ostream& err, std::optional<int> currentYearOverride = std::nullopt);
 
 } // namespace rightstamp

@@ -21,8 +21,8 @@ Result<RegexPattern, std::string> RegexPattern::compile(std::string_view pattern
 
 	auto compiled = std::make_shared<re2::RE2>(pattern, options);
 	if (!compiled->ok()) {
-		return Result<RegexPattern, std::string>::err("invalid regex '" + std::string{pattern} +
-		                                              "': " + compiled->error());
+		return Result<RegexPattern, std::string>::err(
+		    "invalid regex '" + std::string{pattern} + "': " + compiled->error());
 	}
 
 	return Result<RegexPattern, std::string>::ok(RegexPattern{std::string{pattern}, std::move(compiled)});

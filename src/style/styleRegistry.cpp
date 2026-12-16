@@ -72,32 +72,32 @@ StyleRegistry StyleRegistry::withDefaults() {
 	const auto registerBuiltinExts = [&](std::initializer_list<std::string_view> exts, const std::string& primary,
 	                                     const std::vector<std::string>& accept) {
 		for (const std::string_view ext : exts) {
-			registry.builtinExtensions.insert_or_assign(std::string{ext},
-			                                            MappingEntry{.primaryName = primary, .acceptNames = accept});
+			registry.builtinExtensions.insert_or_assign(
+			    std::string{ext}, MappingEntry{.primaryName = primary, .acceptNames = accept});
 		}
 	};
 
 	const auto registerBuiltinFiles = [&](std::initializer_list<std::string_view> files, const std::string& primary,
 	                                      const std::vector<std::string>& accept) {
 		for (const std::string_view file : files) {
-			registry.builtinFilenames.insert_or_assign(std::string{file},
-			                                           MappingEntry{.primaryName = primary, .acceptNames = accept});
+			registry.builtinFilenames.insert_or_assign(
+			    std::string{file}, MappingEntry{.primaryName = primary, .acceptNames = accept});
 		}
 	};
 
 	// C-family defaults: slashstar primary, accepting slashstar, javadoc, doubleslash
-	registerBuiltinExts({"c",  "h",   "cc",    "hh",  "cpp",  "hpp",  "cxx",  "hxx",    "ixx",    "cppm", "cs", "java",
-	                     "js", "jsx", "mjs",   "cjs", "ts",   "tsx",  "mts",  "cts",    "php",    "go",   "rs", "swift",
-	                     "kt", "kts", "scala", "css", "scss", "less", "dart", "groovy", "gradle", "proto"},
-	                    "slashstar", {"slashstar", "javadoc", "doubleslash"});
+	registerBuiltinExts({"c", "h", "cc", "hh", "cpp", "hpp", "cxx", "hxx", "ixx", "cppm", "cs", "java", "js", "jsx",
+	                        "mjs", "cjs", "ts", "tsx", "mts", "cts", "php", "go", "rs", "swift", "kt", "kts", "scala",
+	                        "css", "scss", "less", "dart", "groovy", "gradle", "proto"},
+	    "slashstar", {"slashstar", "javadoc", "doubleslash"});
 
 	// Hash-family defaults
-	registerBuiltinExts({"py",  "pyi",  "sh",    "bash", "zsh", "ksh",  "rb",   "pl", "pm",     "r",         "yaml",
-	                     "yml", "toml", "cmake", "mk",   "ps1", "psm1", "psd1", "tf", "tfvars", "dockerfile"},
-	                    "hash", {"hash"});
+	registerBuiltinExts({"py", "pyi", "sh", "bash", "zsh", "ksh", "rb", "pl", "pm", "r", "yaml", "yml", "toml", "cmake",
+	                        "mk", "ps1", "psm1", "psd1", "tf", "tfvars", "dockerfile"},
+	    "hash", {"hash"});
 	registerBuiltinFiles({"Makefile", "GNUmakefile", "Dockerfile", "Containerfile", "CMakeLists.txt", "Jenkinsfile",
-	                      "Vagrantfile", "Rakefile", "Gemfile"},
-	                     "hash", {"hash"});
+	                         "Vagrantfile", "Rakefile", "Gemfile"},
+	    "hash", {"hash"});
 
 	// Markup defaults
 	registerBuiltinExts({"html", "htm", "xml", "xhtml", "xsd", "xsl", "xslt", "vue", "svelte"}, "html", {"html"});
@@ -120,7 +120,7 @@ void StyleRegistry::registerCustomStyle(CommentStyle style) {
 }
 
 void StyleRegistry::addRule(std::span<const std::string> extensions, std::span<const std::string> filenames,
-                            std::string primaryStyle, std::vector<std::string> acceptStyles) {
+    std::string primaryStyle, std::vector<std::string> acceptStyles) {
 	if (acceptStyles.empty()) {
 		acceptStyles.push_back(primaryStyle);
 	} else if (std::ranges::find(acceptStyles, primaryStyle) == acceptStyles.end()) {

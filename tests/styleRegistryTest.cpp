@@ -15,18 +15,19 @@ TEST_CASE("CommentStyle formats block and line styles without trailing spaces on
 	SECTION("slashstar always renders multi-line, even for single-line text") {
 		const CommentStyle slashstar{"slashstar", "/*", " * ", " */"};
 		REQUIRE(slashstar.format("Copyright (c) 2026 Itergen Systems Ltd.") ==
-		        "/*\n"
-		        " * Copyright (c) 2026 Itergen Systems Ltd.\n"
-		        " */");
+		    "/*\n"
+		    " * Copyright (c) 2026 Itergen Systems Ltd.\n"
+		    " */");
 	}
 
 	SECTION("slashstar omits trailing spaces on internal blank lines and trims trailing newlines") {
 		const CommentStyle slashstar{"slashstar", "/*", " * ", " */"};
-		REQUIRE(slashstar.format("Line 1\n\nLine 2\n\n") == "/*\n"
-		                                                    " * Line 1\n"
-		                                                    " *\n"
-		                                                    " * Line 2\n"
-		                                                    " */");
+		REQUIRE(slashstar.format("Line 1\n\nLine 2\n\n") ==
+		    "/*\n"
+		    " * Line 1\n"
+		    " *\n"
+		    " * Line 2\n"
+		    " */");
 	}
 
 	SECTION("doubleslash formats line comments and respects CRLF") {
@@ -36,11 +37,12 @@ TEST_CASE("CommentStyle formats block and line styles without trailing spaces on
 
 	SECTION("html block comment omits indentation on blank lines") {
 		const CommentStyle html{"html", "<!--", "  ", "-->"};
-		REQUIRE(html.format("Line 1\n\nLine 2") == "<!--\n"
-		                                           "  Line 1\n"
-		                                           "\n"
-		                                           "  Line 2\n"
-		                                           "-->");
+		REQUIRE(html.format("Line 1\n\nLine 2") ==
+		    "<!--\n"
+		    "  Line 1\n"
+		    "\n"
+		    "  Line 2\n"
+		    "-->");
 	}
 }
 

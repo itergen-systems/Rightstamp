@@ -30,7 +30,7 @@ std::optional<std::size_t> nodeLine(const toml::node& node) {
 }
 
 void addDiagnostic(std::vector<Diagnostic>& diagnostics, std::string section, std::string key,
-                   std::optional<std::size_t> line, std::string message) {
+    std::optional<std::size_t> line, std::string message) {
 	diagnostics.push_back(
 	    Diagnostic{.section = std::move(section), .key = std::move(key), .line = line, .message = std::move(message)});
 }
@@ -70,8 +70,8 @@ std::string normalizeLineEndings(std::string input) {
 	return out;
 }
 
-std::optional<std::vector<std::string>> parseStringArray(const toml::node& node, const std::string& section,
-                                                         const std::string& key, std::vector<Diagnostic>& diagnostics) {
+std::optional<std::vector<std::string>> parseStringArray(
+    const toml::node& node, const std::string& section, const std::string& key, std::vector<Diagnostic>& diagnostics) {
 	const auto* array = node.as_array();
 	if (array == nullptr) {
 		addDiagnostic(diagnostics, section, key, nodeLine(node), "expected an array of strings");
@@ -86,8 +86,8 @@ std::optional<std::vector<std::string>> parseStringArray(const toml::node& node,
 		const toml::node& elem = (*array)[i];
 		const auto* strVal = elem.as_string();
 		if (strVal == nullptr) {
-			addDiagnostic(diagnostics, section, key + "[" + std::to_string(i) + "]", nodeLine(elem),
-			              "expected a string element");
+			addDiagnostic(
+			    diagnostics, section, key + "[" + std::to_string(i) + "]", nodeLine(elem), "expected a string element");
 			hadError = true;
 			continue;
 		}
@@ -100,8 +100,8 @@ std::optional<std::vector<std::string>> parseStringArray(const toml::node& node,
 	return values;
 }
 
-std::vector<PathMatcher> parsePathMatcherArray(const toml::node& node, const std::string& section,
-                                               const std::string& key, std::vector<Diagnostic>& diagnostics) {
+std::vector<PathMatcher> parsePathMatcherArray(
+    const toml::node& node, const std::string& section, const std::string& key, std::vector<Diagnostic>& diagnostics) {
 	std::vector<PathMatcher> matchers;
 	const auto* array = node.as_array();
 	if (array == nullptr) {
@@ -130,8 +130,8 @@ std::vector<PathMatcher> parsePathMatcherArray(const toml::node& node, const std
 	return matchers;
 }
 
-void parsePropsTable(const toml::table& table, const std::string& section, PropertyMap& outProps,
-                     std::vector<Diagnostic>& diagnostics) {
+void parsePropsTable(
+    const toml::table& table, const std::string& section, PropertyMap& outProps, std::vector<Diagnostic>& diagnostics) {
 	for (const auto& [keyObj, node] : table) {
 		const std::string key{keyObj.str()};
 		if (const auto* strVal = node.as_string(); strVal != nullptr) {
@@ -146,7 +146,7 @@ void parsePropsTable(const toml::table& table, const std::string& section, Prope
 			}
 		} else {
 			addDiagnostic(diagnostics, section, key, nodeLine(node),
-			              "unsupported property type (allowed: string, bool, integer, or array of strings)");
+			    "unsupported property type (allowed: string, bool, integer, or array of strings)");
 		}
 	}
 }
@@ -173,8 +173,7 @@ void parseGitSection(const toml::table& table, GitConfig& git, std::vector<Diagn
 }
 
 std::optional<CommentStyleDefinition> parseSingleCommentStyle(const std::string& name, const toml::table& styleTable,
-                                                              std::optional<std::size_t> tableLine,
-                                                              std::vector<Diagnostic>& diagnostics) {
+    std::optional<std::size_t> tableLine, std::vector<Diagnostic>& diagnostics) {
 	const std::string section = "comment_styles." + name;
 	CommentStyleDefinition def;
 	def.name = name;
@@ -182,8 +181,8 @@ std::optional<CommentStyleDefinition> parseSingleCommentStyle(const std::string&
 	for (const auto& [fieldObj, fieldNode] : styleTable) {
 		const std::string_view field = fieldObj.str();
 		if (field != "open" && field != "line" && field != "close") {
-			addDiagnostic(diagnostics, section, std::string{field}, nodeLine(fieldNode),
-			              "unknown key in [" + section + "]");
+			addDiagnostic(
+			    diagnostics, section, std::string{field}, nodeLine(fieldNode), "unknown key in [" + section + "]");
 			continue;
 		}
 		const auto* strVal = fieldNode.as_string();
@@ -204,12 +203,12 @@ std::optional<CommentStyleDefinition> parseSingleCommentStyle(const std::string&
 	const bool hasBlock = !def.open.empty() && !def.close.empty();
 	if (!hasLine && !hasBlock) {
 		addDiagnostic(diagnostics, section, "", tableLine,
-		              "comment style must define a non-empty 'line' prefix or both 'open' and 'close' delimiters");
+		    "comment style must define a non-empty 'line' prefix or both 'open' and 'close' delimiters");
 		return std::nullopt;
 	}
 	if (def.open.empty() != def.close.empty()) {
 		addDiagnostic(diagnostics, section, "", tableLine,
-		              "'open' and 'close' delimiters must either both be set or both be omitted");
+		    "'open' and 'close' delimiters must either both be set or both be omitted");
 		return std::nullopt;
 	}
 
@@ -217,8 +216,7 @@ std::optional<CommentStyleDefinition> parseSingleCommentStyle(const std::string&
 }
 
 void parseCommentStylesSection(const toml::table& table,
-                               std::map<std::string, CommentStyleDefinition, std::less<>>& commentStyles,
-                               std::vector<Diagnostic>& diagnostics) {
+    std::map<std::string, CommentStyleDefinition, std::less<>>& commentStyles, std::vector<Diagnostic>& diagnostics) {
 	for (const auto& [nameObj, node] : table) {
 		const std::string name{nameObj.str()};
 		const auto* styleTable = node.as_table();
@@ -233,7 +231,7 @@ void parseCommentStylesSection(const toml::table& table,
 }
 
 void parseReplacesArray(const toml::node& node, const std::string& section, std::vector<RegexPattern>& outReplaces,
-                        std::vector<Diagnostic>& diagnostics) {
+    std::vector<Diagnostic>& diagnostics) {
 	const auto* array = node.as_array();
 	if (array == nullptr) {
 		addDiagnostic(diagnostics, section, "replaces", nodeLine(node), "expected an array of regex strings");
@@ -268,8 +266,7 @@ struct LicenseParseFlags {
 };
 
 void parseLicenseNameField(const toml::node& node, const std::string& section,
-                           std::set<std::string, std::less<>>& seenNames, LicenseRule& rule,
-                           std::vector<Diagnostic>& diagnostics) {
+    std::set<std::string, std::less<>>& seenNames, LicenseRule& rule, std::vector<Diagnostic>& diagnostics) {
 	const auto* strVal = node.as_string();
 	if (strVal == nullptr) {
 		addDiagnostic(diagnostics, section, "name", nodeLine(node), "expected a string");
@@ -286,8 +283,8 @@ void parseLicenseNameField(const toml::node& node, const std::string& section,
 }
 
 void parseLicenseField(std::string_view key, const toml::node& node, const std::string& section,
-                       std::set<std::string, std::less<>>& seenNames, LicenseRule& rule, LicenseParseFlags& flags,
-                       std::vector<Diagnostic>& diagnostics) {
+    std::set<std::string, std::less<>>& seenNames, LicenseRule& rule, LicenseParseFlags& flags,
+    std::vector<Diagnostic>& diagnostics) {
 	if (key == "name") {
 		flags.hasName = true;
 		parseLicenseNameField(node, section, seenNames, rule, diagnostics);
@@ -345,14 +342,13 @@ void parseLicenseField(std::string_view key, const toml::node& node, const std::
 }
 
 bool resolveLicenseFileTemplate(const std::string& section, const LicenseParseFlags& flags,
-                                const std::optional<std::filesystem::path>& baseDir, LicenseRule& rule,
-                                std::vector<Diagnostic>& diagnostics) {
+    const std::optional<std::filesystem::path>& baseDir, LicenseRule& rule, std::vector<Diagnostic>& diagnostics) {
 	if (flags.fileRelPath.empty()) {
 		return false;
 	}
 	if (!baseDir.has_value()) {
 		addDiagnostic(diagnostics, section, "file", flags.fileLine,
-		              "cannot resolve relative 'file' path without a base directory");
+		    "cannot resolve relative 'file' path without a base directory");
 		return false;
 	}
 
@@ -371,8 +367,8 @@ bool resolveLicenseFileTemplate(const std::string& section, const LicenseParseFl
 }
 
 void parseLicenseEntry(const toml::table& table, std::size_t index, const std::optional<std::filesystem::path>& baseDir,
-                       std::set<std::string, std::less<>>& seenNames, std::vector<LicenseRule>& licenses,
-                       std::vector<Diagnostic>& diagnostics) {
+    std::set<std::string, std::less<>>& seenNames, std::vector<LicenseRule>& licenses,
+    std::vector<Diagnostic>& diagnostics) {
 	const std::string section = "license[" + std::to_string(index) + "]";
 	LicenseRule rule;
 	LicenseParseFlags flags;
@@ -390,8 +386,8 @@ void parseLicenseEntry(const toml::table& table, std::size_t index, const std::o
 
 	bool templateLoaded = false;
 	if (flags.hasText && flags.hasFile) {
-		addDiagnostic(diagnostics, section, "file", flags.fileLine,
-		              "'text' and 'file' are mutually exclusive; specify only one");
+		addDiagnostic(
+		    diagnostics, section, "file", flags.fileLine, "'text' and 'file' are mutually exclusive; specify only one");
 	} else if (!flags.hasText && !flags.hasFile) {
 		addDiagnostic(diagnostics, section, "text", nodeLine(table), "must specify either 'text' or 'file'");
 	} else if (flags.hasText) {
@@ -403,8 +399,8 @@ void parseLicenseEntry(const toml::table& table, std::size_t index, const std::o
 	if (templateLoaded) {
 		if (auto parsedTemplate = templating::Template::parse(rule.text); !parsedTemplate) {
 			addDiagnostic(diagnostics, section, flags.hasFile ? "file" : "text",
-			              flags.hasFile ? flags.fileLine : nodeLine(table),
-			              "invalid template syntax: " + parsedTemplate.error().format());
+			    flags.hasFile ? flags.fileLine : nodeLine(table),
+			    "invalid template syntax: " + parsedTemplate.error().format());
 		}
 	}
 
@@ -412,7 +408,7 @@ void parseLicenseEntry(const toml::table& table, std::size_t index, const std::o
 }
 
 void parseStyleExtensions(const toml::node& node, const std::string& section, std::vector<std::string>& outExtensions,
-                          std::vector<Diagnostic>& diagnostics) {
+    std::vector<Diagnostic>& diagnostics) {
 	auto exts = parseStringArray(node, section, "extensions", diagnostics);
 	if (!exts.has_value()) {
 		return;
@@ -424,7 +420,7 @@ void parseStyleExtensions(const toml::node& node, const std::string& section, st
 		}
 		if (ext.empty()) {
 			addDiagnostic(diagnostics, section, "extensions[" + std::to_string(i) + "]", nodeLine(node),
-			              "extension cannot be empty");
+			    "extension cannot be empty");
 			continue;
 		}
 		outExtensions.push_back(std::move(ext));
@@ -432,7 +428,7 @@ void parseStyleExtensions(const toml::node& node, const std::string& section, st
 }
 
 void parseStyleFilenames(const toml::node& node, const std::string& section, std::vector<std::string>& outFilenames,
-                         std::vector<Diagnostic>& diagnostics) {
+    std::vector<Diagnostic>& diagnostics) {
 	auto names = parseStringArray(node, section, "filenames", diagnostics);
 	if (!names.has_value()) {
 		return;
@@ -445,8 +441,8 @@ void parseStyleFilenames(const toml::node& node, const std::string& section, std
 			continue;
 		}
 		if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos) {
-			addDiagnostic(diagnostics, section, elemKey, nodeLine(node),
-			              "filename must be a basename without path separators");
+			addDiagnostic(
+			    diagnostics, section, elemKey, nodeLine(node), "filename must be a basename without path separators");
 			continue;
 		}
 		outFilenames.push_back(name);
@@ -454,7 +450,7 @@ void parseStyleFilenames(const toml::node& node, const std::string& section, std
 }
 
 void parseStyleAccept(const toml::node& node, const std::string& section, std::vector<std::string>& outAccept,
-                      std::vector<Diagnostic>& diagnostics) {
+    std::vector<Diagnostic>& diagnostics) {
 	auto accepted = parseStringArray(node, section, "accept", diagnostics);
 	if (!accepted.has_value()) {
 		return;
@@ -462,15 +458,15 @@ void parseStyleAccept(const toml::node& node, const std::string& section, std::v
 	for (std::size_t i = 0; i < accepted->size(); ++i) {
 		if ((*accepted)[i].empty()) {
 			addDiagnostic(diagnostics, section, "accept[" + std::to_string(i) + "]", nodeLine(node),
-			              "accepted style name cannot be empty");
+			    "accepted style name cannot be empty");
 			continue;
 		}
 		outAccept.push_back((*accepted)[i]);
 	}
 }
 
-void parseStyleEntry(const toml::table& table, std::size_t index, std::vector<StyleRule>& styles,
-                     std::vector<Diagnostic>& diagnostics) {
+void parseStyleEntry(
+    const toml::table& table, std::size_t index, std::vector<StyleRule>& styles, std::vector<Diagnostic>& diagnostics) {
 	const std::string section = "style[" + std::to_string(index) + "]";
 	StyleRule rule;
 	bool hasStyle = false;
@@ -503,14 +499,14 @@ void parseStyleEntry(const toml::table& table, std::size_t index, std::vector<St
 	}
 	if (rule.extensions.empty() && rule.filenames.empty()) {
 		addDiagnostic(diagnostics, section, "", nodeLine(table),
-		              "[[style]] must specify at least one entry in 'extensions' or 'filenames'");
+		    "[[style]] must specify at least one entry in 'extensions' or 'filenames'");
 	}
 
 	styles.push_back(std::move(rule));
 }
 
 void parseLicenseArray(const toml::node& node, const std::optional<std::filesystem::path>& baseDir,
-                       std::vector<LicenseRule>& licenses, std::vector<Diagnostic>& diagnostics) {
+    std::vector<LicenseRule>& licenses, std::vector<Diagnostic>& diagnostics) {
 	const auto* licenseArray = node.as_array();
 	if (licenseArray == nullptr || !licenseArray->is_array_of_tables()) {
 		addDiagnostic(diagnostics, "root", "license", nodeLine(node), "expected an array of [[license]] tables");
@@ -523,7 +519,7 @@ void parseLicenseArray(const toml::node& node, const std::optional<std::filesyst
 		const auto* entryTable = (*licenseArray)[i].as_table();
 		if (entryTable == nullptr) {
 			addDiagnostic(diagnostics, "license[" + std::to_string(i) + "]", "", nodeLine((*licenseArray)[i]),
-			              "expected a table");
+			    "expected a table");
 			continue;
 		}
 		parseLicenseEntry(*entryTable, i, baseDir, seenNames, licenses, diagnostics);
@@ -541,8 +537,8 @@ void parseStyleArray(const toml::node& node, std::vector<StyleRule>& styles, std
 	for (std::size_t i = 0; i < styleArray->size(); ++i) {
 		const auto* entryTable = (*styleArray)[i].as_table();
 		if (entryTable == nullptr) {
-			addDiagnostic(diagnostics, "style[" + std::to_string(i) + "]", "", nodeLine((*styleArray)[i]),
-			              "expected a table");
+			addDiagnostic(
+			    diagnostics, "style[" + std::to_string(i) + "]", "", nodeLine((*styleArray)[i]), "expected a table");
 			continue;
 		}
 		parseStyleEntry(*entryTable, i, styles, diagnostics);
@@ -550,8 +546,8 @@ void parseStyleArray(const toml::node& node, std::vector<StyleRule>& styles, std
 }
 
 void parseTopLevelEntry(std::string_view key, const toml::node& node,
-                        const std::optional<std::filesystem::path>& baseDir, Config& config, bool& hasLicenseArray,
-                        std::vector<Diagnostic>& diagnostics) {
+    const std::optional<std::filesystem::path>& baseDir, Config& config, bool& hasLicenseArray,
+    std::vector<Diagnostic>& diagnostics) {
 	if (key == "excludes") {
 		config.excludes = parsePathMatcherArray(node, "root", "excludes", diagnostics);
 		return;
@@ -605,13 +601,13 @@ void validateStyleReferences(const Config& config, std::vector<Diagnostic>& diag
 		const std::string section = "style[" + std::to_string(i) + "]";
 
 		if (!styleRule.style.empty() && !isKnownStyle(styleRule.style)) {
-			addDiagnostic(diagnostics, section, "style", std::nullopt,
-			              "unknown comment style '" + styleRule.style + "'");
+			addDiagnostic(
+			    diagnostics, section, "style", std::nullopt, "unknown comment style '" + styleRule.style + "'");
 		}
 		for (std::size_t j = 0; j < styleRule.accept.size(); ++j) {
 			if (!isKnownStyle(styleRule.accept[j])) {
 				addDiagnostic(diagnostics, section, "accept[" + std::to_string(j) + "]", std::nullopt,
-				              "unknown comment style '" + styleRule.accept[j] + "'");
+				    "unknown comment style '" + styleRule.accept[j] + "'");
 			}
 		}
 	}
@@ -619,8 +615,8 @@ void validateStyleReferences(const Config& config, std::vector<Diagnostic>& diag
 
 } // namespace
 
-util::Result<Config, std::vector<Diagnostic>>
-loadConfigFromString(std::string_view tomlContent, const std::optional<std::filesystem::path>& baseDir) {
+util::Result<Config, std::vector<Diagnostic>> loadConfigFromString(
+    std::string_view tomlContent, const std::optional<std::filesystem::path>& baseDir) {
 	toml::table root;
 	try {
 		root = toml::parse(tomlContent);
@@ -650,7 +646,7 @@ loadConfigFromString(std::string_view tomlContent, const std::optional<std::file
 		    diagnostics, [](const Diagnostic& diag) { return diag.section == "root" && diag.key == "license"; });
 		if (!alreadyReportedLicenseError) {
 			addDiagnostic(diagnostics, "root", "license", std::nullopt,
-			              "configuration must define at least one [[license]] block");
+			    "configuration must define at least one [[license]] block");
 		}
 	}
 

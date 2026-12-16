@@ -240,11 +240,11 @@ std::optional<std::size_t> findTagEnd(std::string_view source, std::size_t start
 
 bool isEscapedDelimiter(std::string_view rest) {
 	return rest.starts_with(R"(\{\{)") || rest.starts_with(R"(\}\})") || rest.starts_with(R"(\{\%)") ||
-	       rest.starts_with(R"(\%\})");
+	    rest.starts_with(R"(\%\})");
 }
 
-util::Result<Chunk, TemplateError> scanTagChunk(std::string_view source, std::size_t& pos, std::size_t& line,
-                                                std::size_t& col) {
+util::Result<Chunk, TemplateError> scanTagChunk(
+    std::string_view source, std::size_t& pos, std::size_t& line, std::size_t& col) {
 	const bool isExpr = source[pos + 1] == '{';
 	const std::string_view closeDelim = isExpr ? "}}" : "%}";
 	const SourceLoc tagLoc{.line = line, .column = col};
@@ -303,10 +303,10 @@ util::Result<std::vector<Chunk>, TemplateError> scanChunks(std::string_view sour
 	const auto flushText = [&]() {
 		if (!textBuffer.empty()) {
 			chunks.push_back(Chunk{.kind = ChunkKind::Text,
-			                       .content = std::move(textBuffer),
-			                       .loc = textStartLoc,
-			                       .trimLeft = false,
-			                       .trimRight = false});
+			    .content = std::move(textBuffer),
+			    .loc = textStartLoc,
+			    .trimLeft = false,
+			    .trimRight = false});
 			textBuffer.clear();
 		}
 	};
@@ -357,8 +357,8 @@ bool isWhitespaceChar(char ch) {
 	return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
 }
 
-std::optional<std::size_t> findStandaloneLeftCut(const std::vector<Chunk>& chunks,
-                                                 const std::vector<bool>& startsAtLineStart, std::size_t stmtIndex) {
+std::optional<std::size_t> findStandaloneLeftCut(
+    const std::vector<Chunk>& chunks, const std::vector<bool>& startsAtLineStart, std::size_t stmtIndex) {
 	if (stmtIndex == 0) {
 		return std::size_t{0};
 	}
@@ -401,7 +401,21 @@ std::optional<std::size_t> findStandaloneRightSkip(const std::vector<Chunk>& chu
 	return std::nullopt;
 }
 
-void applyWhitespaceTrimming(std::vector<Chunk>& chunks) {
+void trimTrailingWhitespace(std::string& text) {
+	while (!text.empty() && isWhitespaceChar(text.back())) {
+		text.pop_back();
+	}
+}
+
+void trimLeadingWhitespace(std::string& text) {
+	std::size_t k = 0;
+	while (k < text.size() && isWhitespaceChar(text[k])) {
+		++k;
+	}
+	text.erase(0, k);
+}
+
+void stripStandaloneStatementLines(std::vector<Chunk>& chunks) {
 	std::vector<bool> startsAtLineStart(chunks.size(), false);
 	if (!chunks.empty()) {
 		startsAtLineStart[0] = true;
@@ -424,26 +438,25 @@ void applyWhitespaceTrimming(std::vector<Chunk>& chunks) {
 			startsAtLineStart[i + 1] = true;
 		}
 	}
+}
 
+void applyExplicitTrimMarkers(std::vector<Chunk>& chunks) {
 	for (std::size_t i = 0; i < chunks.size(); ++i) {
 		if (chunks[i].kind == ChunkKind::Text) {
 			continue;
 		}
 		if (chunks[i].trimLeft && i > 0 && chunks[i - 1].kind == ChunkKind::Text) {
-			std::string& prev = chunks[i - 1].content;
-			while (!prev.empty() && isWhitespaceChar(prev.back())) {
-				prev.pop_back();
-			}
+			trimTrailingWhitespace(chunks[i - 1].content);
 		}
 		if (chunks[i].trimRight && i + 1 < chunks.size() && chunks[i + 1].kind == ChunkKind::Text) {
-			std::string& next = chunks[i + 1].content;
-			std::size_t k = 0;
-			while (k < next.size() && isWhitespaceChar(next[k])) {
-				++k;
-			}
-			next.erase(0, k);
+			trimLeadingWhitespace(chunks[i + 1].content);
 		}
 	}
+}
+
+void applyWhitespaceTrimming(std::vector<Chunk>& chunks) {
+	stripStandaloneStatementLines(chunks);
+	applyExplicitTrimMarkers(chunks);
 }
 
 // ============================================================================
@@ -521,8 +534,8 @@ void appendStringEscape(char esc, std::string& value) {
 	}
 }
 
-util::Result<Token, TemplateError> lexStringLiteral(std::string_view input, std::size_t& pos, std::size_t& line,
-                                                    std::size_t& col, SourceLoc tokLoc) {
+util::Result<Token, TemplateError> lexStringLiteral(
+    std::string_view input, std::size_t& pos, std::size_t& line, std::size_t& col, SourceLoc tokLoc) {
 	const char quote = input[pos];
 	advanceLoc(quote, line, col);
 	++pos;
@@ -556,8 +569,8 @@ util::Result<Token, TemplateError> lexStringLiteral(std::string_view input, std:
 	return util::Result<Token, TemplateError>::err(makeError(tokLoc, "unterminated string literal"));
 }
 
-util::Result<Token, TemplateError> lexNumberLiteral(std::string_view input, std::size_t& pos, std::size_t& line,
-                                                    std::size_t& col, SourceLoc tokLoc) {
+util::Result<Token, TemplateError> lexNumberLiteral(
+    std::string_view input, std::size_t& pos, std::size_t& line, std::size_t& col, SourceLoc tokLoc) {
 	const std::size_t start = pos;
 	while (pos < input.size() && std::isdigit(static_cast<unsigned char>(input[pos])) != 0) {
 		advanceLoc(input[pos], line, col);
@@ -666,6 +679,41 @@ std::optional<TokenKind> matchSingleCharToken(char ch) {
 	}
 }
 
+Token lexIdentifierOrKeyword(
+    std::string_view input, std::size_t& pos, std::size_t& line, std::size_t& col, SourceLoc tokLoc) {
+	const std::size_t start = pos;
+	while (pos < input.size() && (std::isalnum(static_cast<unsigned char>(input[pos])) != 0 || input[pos] == '_')) {
+		advanceLoc(input[pos], line, col);
+		++pos;
+	}
+	const std::string_view word = input.substr(start, pos - start);
+	return Token{.kind = classifyKeyword(word), .text = std::string{word}, .intVal = 0, .loc = tokLoc};
+}
+
+util::Result<Token, TemplateError> lexOperatorOrPunctuation(
+    std::string_view input, std::size_t& pos, std::size_t& line, std::size_t& col, SourceLoc tokLoc) {
+	const std::string_view rest = input.substr(pos);
+	if (const auto twoOp = matchTwoCharOperator(rest); twoOp.has_value()) {
+		advanceLoc(input[pos], line, col);
+		++pos;
+		advanceLoc(input[pos], line, col);
+		++pos;
+		return util::Result<Token, TemplateError>::ok(
+		    Token{.kind = *twoOp, .text = std::string{rest.substr(0, 2)}, .intVal = 0, .loc = tokLoc});
+	}
+
+	const char ch = input[pos];
+	const auto singleKind = matchSingleCharToken(ch);
+	if (!singleKind.has_value()) {
+		return util::Result<Token, TemplateError>::err(
+		    makeError(tokLoc, std::string{"unexpected character '"} + ch + "'"));
+	}
+	advanceLoc(ch, line, col);
+	++pos;
+	return util::Result<Token, TemplateError>::ok(
+	    Token{.kind = *singleKind, .text = std::string{1, ch}, .intVal = 0, .loc = tokLoc});
+}
+
 util::Result<std::vector<Token>, TemplateError> lexExpression(std::string_view input, SourceLoc baseLoc) {
 	std::vector<Token> tokens;
 	std::size_t line = baseLoc.line;
@@ -701,36 +749,15 @@ util::Result<std::vector<Token>, TemplateError> lexExpression(std::string_view i
 		}
 
 		if (std::isalpha(static_cast<unsigned char>(ch)) != 0 || ch == '_') {
-			const std::size_t start = pos;
-			while (pos < input.size() &&
-			       (std::isalnum(static_cast<unsigned char>(input[pos])) != 0 || input[pos] == '_')) {
-				advanceLoc(input[pos], line, col);
-				++pos;
-			}
-			const std::string_view word = input.substr(start, pos - start);
-			tokens.push_back(
-			    Token{.kind = classifyKeyword(word), .text = std::string{word}, .intVal = 0, .loc = tokLoc});
+			tokens.push_back(lexIdentifierOrKeyword(input, pos, line, col, tokLoc));
 			continue;
 		}
 
-		const std::string_view rest = input.substr(pos);
-		if (const auto twoOp = matchTwoCharOperator(rest); twoOp.has_value()) {
-			tokens.push_back(Token{.kind = *twoOp, .text = std::string{rest.substr(0, 2)}, .intVal = 0, .loc = tokLoc});
-			advanceLoc(input[pos], line, col);
-			++pos;
-			advanceLoc(input[pos], line, col);
-			++pos;
-			continue;
+		auto opTok = lexOperatorOrPunctuation(input, pos, line, col, tokLoc);
+		if (!opTok) {
+			return util::Result<std::vector<Token>, TemplateError>::err(std::move(opTok).error());
 		}
-
-		const auto singleKind = matchSingleCharToken(ch);
-		if (!singleKind.has_value()) {
-			return util::Result<std::vector<Token>, TemplateError>::err(
-			    makeError(tokLoc, std::string{"unexpected character '"} + ch + "'"));
-		}
-		tokens.push_back(Token{.kind = *singleKind, .text = std::string{1, ch}, .intVal = 0, .loc = tokLoc});
-		advanceLoc(ch, line, col);
-		++pos;
+		tokens.push_back(std::move(opTok).value());
 	}
 
 	tokens.push_back(
@@ -1094,8 +1121,8 @@ StopReason ifCloserStopReason(TokenKind head) {
 	return StopReason::Endif;
 }
 
-util::Result<BlockParseResult, TemplateError> parseBlock(const std::vector<Chunk>& chunks, std::size_t& index,
-                                                         bool allowIfClosers, bool allowForCloser);
+util::Result<BlockParseResult, TemplateError> parseBlock(
+    const std::vector<Chunk>& chunks, std::size_t& index, bool allowIfClosers, bool allowForCloser);
 
 util::Result<NodePtr, TemplateError> parseExpressionNode(const Chunk& chunk) {
 	auto lexed = lexExpression(chunk.content, chunk.loc);
@@ -1134,8 +1161,8 @@ util::Result<ExprPtr, TemplateError> parseConditionTokens(std::span<const Token>
 	return cond;
 }
 
-std::optional<TemplateError> handleIfStopBranch(BlockParseResult& parsedBranch, ExprPtr& currentCond, bool& inElse,
-                                                bool& finished) {
+std::optional<TemplateError> handleIfStopBranch(
+    BlockParseResult& parsedBranch, ExprPtr& currentCond, bool& inElse, bool& finished) {
 	if (parsedBranch.stop == StopReason::Endif) {
 		if (parsedBranch.stopTokens.size() > 2) {
 			return makeError(parsedBranch.stopTokens[1].loc, "unexpected token after 'endif'");
@@ -1166,8 +1193,8 @@ std::optional<TemplateError> handleIfStopBranch(BlockParseResult& parsedBranch, 
 	return std::nullopt;
 }
 
-util::Result<NodePtr, TemplateError> parseIfStatement(const std::vector<Chunk>& chunks, std::size_t& index,
-                                                      const std::vector<Token>& headerTokens, SourceLoc ifLoc) {
+util::Result<NodePtr, TemplateError> parseIfStatement(
+    const std::vector<Chunk>& chunks, std::size_t& index, const std::vector<Token>& headerTokens, SourceLoc ifLoc) {
 	auto firstCond = parseConditionTokens(headerTokens, "if");
 	if (!firstCond) {
 		return util::Result<NodePtr, TemplateError>::err(std::move(firstCond).error());
@@ -1209,8 +1236,8 @@ util::Result<NodePtr, TemplateError> parseIfStatement(const std::vector<Chunk>& 
 	return util::Result<NodePtr, TemplateError>::ok(std::move(node));
 }
 
-util::Result<NodePtr, TemplateError> parseForStatement(const std::vector<Chunk>& chunks, std::size_t& index,
-                                                       const std::vector<Token>& headerTokens, SourceLoc forLoc) {
+util::Result<NodePtr, TemplateError> parseForStatement(
+    const std::vector<Chunk>& chunks, std::size_t& index, const std::vector<Token>& headerTokens, SourceLoc forLoc) {
 	ExprParser forParser{headerTokens};
 	forParser.advance(); // consume 'for'
 
@@ -1285,20 +1312,75 @@ util::Result<NodePtr, TemplateError> parseSetStatement(const std::vector<Token>&
 	return util::Result<NodePtr, TemplateError>::ok(std::move(node));
 }
 
-util::Result<BlockParseResult, TemplateError> parseBlock(const std::vector<Chunk>& chunks, std::size_t& index,
-                                                         bool allowIfClosers, bool allowForCloser) {
+bool isBlockCloserToken(TokenKind kind) {
+	return kind == TokenKind::KwElif || kind == TokenKind::KwElse || kind == TokenKind::KwEndif ||
+	    kind == TokenKind::KwEndfor;
+}
+
+void appendTextNodeIfNonEmpty(const Chunk& chunk, std::vector<NodePtr>& nodes) {
+	if (chunk.content.empty()) {
+		return;
+	}
+	auto node = std::make_unique<Node>();
+	node->loc = chunk.loc;
+	node->kind = TextNode{.text = chunk.content};
+	nodes.push_back(std::move(node));
+}
+
+util::Result<BlockParseResult, TemplateError> finishBlockCloser(const std::vector<Token>& tokens, SourceLoc loc,
+    bool allowIfClosers, bool allowForCloser, std::size_t& index, BlockParseResult& result) {
+	const TokenKind head = tokens[0].kind;
+	if (head == TokenKind::KwEndfor) {
+		if (!allowForCloser) {
+			return util::Result<BlockParseResult, TemplateError>::err(
+			    makeError(loc, "unexpected 'endfor' without matching 'for'"));
+		}
+		if (tokens.size() > 2) {
+			return util::Result<BlockParseResult, TemplateError>::err(
+			    makeError(tokens[1].loc, "unexpected token after 'endfor'"));
+		}
+		result.stop = StopReason::Endfor;
+	} else {
+		if (!allowIfClosers) {
+			return util::Result<BlockParseResult, TemplateError>::err(
+			    makeError(loc, "unexpected '" + tokens[0].text + "' without matching 'if'"));
+		}
+		result.stop = ifCloserStopReason(head);
+	}
+	result.stopTokens = tokens;
+	result.stopLoc = loc;
+	++index;
+	return util::Result<BlockParseResult, TemplateError>::ok(std::move(result));
+}
+
+util::Result<NodePtr, TemplateError> parseStatementNode(
+    const std::vector<Chunk>& chunks, std::size_t& index, const std::vector<Token>& tokens, SourceLoc loc) {
+	const TokenKind head = tokens[0].kind;
+	if (head == TokenKind::KwIf) {
+		return parseIfStatement(chunks, index, tokens, loc);
+	}
+	if (head == TokenKind::KwFor) {
+		return parseForStatement(chunks, index, tokens, loc);
+	}
+	if (head == TokenKind::KwSet) {
+		auto node = parseSetStatement(tokens, loc);
+		if (node) {
+			++index;
+		}
+		return node;
+	}
+	return util::Result<NodePtr, TemplateError>::err(makeError(loc, "unknown statement '" + tokens[0].text + "'"));
+}
+
+util::Result<BlockParseResult, TemplateError> parseBlock(
+    const std::vector<Chunk>& chunks, std::size_t& index, bool allowIfClosers, bool allowForCloser) {
 	BlockParseResult result;
 
 	while (index < chunks.size()) {
 		const Chunk& chunk = chunks[index];
 
 		if (chunk.kind == ChunkKind::Text) {
-			if (!chunk.content.empty()) {
-				auto node = std::make_unique<Node>();
-				node->loc = chunk.loc;
-				node->kind = TextNode{.text = chunk.content};
-				result.nodes.push_back(std::move(node));
-			}
+			appendTextNodeIfNonEmpty(chunk, result.nodes);
 			++index;
 			continue;
 		}
@@ -1323,65 +1405,15 @@ util::Result<BlockParseResult, TemplateError> parseBlock(const std::vector<Chunk
 			    makeError(chunk.loc, "empty '{% %}' statement tag"));
 		}
 
-		const TokenKind head = tokens[0].kind;
-		if (head == TokenKind::KwElif || head == TokenKind::KwElse || head == TokenKind::KwEndif) {
-			if (!allowIfClosers) {
-				return util::Result<BlockParseResult, TemplateError>::err(
-				    makeError(chunk.loc, "unexpected '" + tokens[0].text + "' without matching 'if'"));
-			}
-			result.stop = ifCloserStopReason(head);
-			result.stopTokens = tokens;
-			result.stopLoc = chunk.loc;
-			++index;
-			return util::Result<BlockParseResult, TemplateError>::ok(std::move(result));
+		if (isBlockCloserToken(tokens[0].kind)) {
+			return finishBlockCloser(tokens, chunk.loc, allowIfClosers, allowForCloser, index, result);
 		}
 
-		if (head == TokenKind::KwEndfor) {
-			if (!allowForCloser) {
-				return util::Result<BlockParseResult, TemplateError>::err(
-				    makeError(chunk.loc, "unexpected 'endfor' without matching 'for'"));
-			}
-			if (tokens.size() > 2) {
-				return util::Result<BlockParseResult, TemplateError>::err(
-				    makeError(tokens[1].loc, "unexpected token after 'endfor'"));
-			}
-			result.stop = StopReason::Endfor;
-			result.stopTokens = tokens;
-			result.stopLoc = chunk.loc;
-			++index;
-			return util::Result<BlockParseResult, TemplateError>::ok(std::move(result));
+		auto stmtNode = parseStatementNode(chunks, index, tokens, chunk.loc);
+		if (!stmtNode) {
+			return util::Result<BlockParseResult, TemplateError>::err(std::move(stmtNode).error());
 		}
-
-		if (head == TokenKind::KwIf) {
-			auto node = parseIfStatement(chunks, index, tokens, chunk.loc);
-			if (!node) {
-				return util::Result<BlockParseResult, TemplateError>::err(std::move(node).error());
-			}
-			result.nodes.push_back(std::move(node).value());
-			continue;
-		}
-
-		if (head == TokenKind::KwFor) {
-			auto node = parseForStatement(chunks, index, tokens, chunk.loc);
-			if (!node) {
-				return util::Result<BlockParseResult, TemplateError>::err(std::move(node).error());
-			}
-			result.nodes.push_back(std::move(node).value());
-			continue;
-		}
-
-		if (head == TokenKind::KwSet) {
-			auto node = parseSetStatement(tokens, chunk.loc);
-			if (!node) {
-				return util::Result<BlockParseResult, TemplateError>::err(std::move(node).error());
-			}
-			result.nodes.push_back(std::move(node).value());
-			++index;
-			continue;
-		}
-
-		return util::Result<BlockParseResult, TemplateError>::err(
-		    makeError(chunk.loc, "unknown statement '" + tokens[0].text + "'"));
+		result.nodes.push_back(std::move(stmtNode).value());
 	}
 
 	return util::Result<BlockParseResult, TemplateError>::ok(std::move(result));
@@ -1393,13 +1425,13 @@ util::Result<BlockParseResult, TemplateError> parseBlock(const std::vector<Chunk
 
 bool isKnownFilterName(std::string_view name) {
 	return name == "upper" || name == "lower" || name == "trim" || name == "title" || name == "replace" ||
-	       name == "prefix" || name == "suffix" || name == "join" || name == "first" || name == "last" ||
-	       name == "length" || name == "sort" || name == "unique" || name == "regexReplace" || name == "regexExtract" ||
-	       name == "toInt" || name == "toString" || name == "min" || name == "max";
+	    name == "prefix" || name == "suffix" || name == "join" || name == "first" || name == "last" ||
+	    name == "length" || name == "sort" || name == "unique" || name == "regexReplace" || name == "regexExtract" ||
+	    name == "toInt" || name == "toString" || name == "min" || name == "max";
 }
 
-util::Result<std::string, TemplateError> requireStringArg(const std::vector<TemplateValue>& args, std::size_t idx,
-                                                          const std::string& filterName, SourceLoc loc) {
+util::Result<std::string, TemplateError> requireStringArg(
+    const std::vector<TemplateValue>& args, std::size_t idx, const std::string& filterName, SourceLoc loc) {
 	auto str = args[idx].toString();
 	if (!str.has_value()) {
 		return util::Result<std::string, TemplateError>::err(
@@ -1408,18 +1440,16 @@ util::Result<std::string, TemplateError> requireStringArg(const std::vector<Temp
 	return util::Result<std::string, TemplateError>::ok(std::move(*str));
 }
 
-std::optional<TemplateError> checkArgCount(const std::vector<TemplateValue>& args, std::size_t expected,
-                                           const std::string& filterName, SourceLoc loc) {
+std::optional<TemplateError> checkArgCount(
+    const std::vector<TemplateValue>& args, std::size_t expected, const std::string& filterName, SourceLoc loc) {
 	if (args.size() != expected) {
 		return makeError(loc, "filter '" + filterName + "' requires " + std::to_string(expected) + " argument(s)");
 	}
 	return std::nullopt;
 }
 
-util::Result<TemplateValue, TemplateError> evalConversionOrOrderFilter(const std::string& name,
-                                                                       const TemplateValue& input,
-                                                                       const std::vector<TemplateValue>& args,
-                                                                       SourceLoc loc) {
+util::Result<TemplateValue, TemplateError> evalConversionOrOrderFilter(
+    const std::string& name, const TemplateValue& input, const std::vector<TemplateValue>& args, SourceLoc loc) {
 	if (name == "toInt") {
 		if (auto err = checkArgCount(args, 0, name, loc); err.has_value()) {
 			return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
@@ -1438,8 +1468,8 @@ util::Result<TemplateValue, TemplateError> evalConversionOrOrderFilter(const std
 			trimmed.remove_suffix(1);
 		}
 		const auto parsed = parseSignedInt64(trimmed);
-		return util::Result<TemplateValue, TemplateError>::ok(parsed.has_value() ? TemplateValue{*parsed}
-		                                                                         : TemplateValue::undefined());
+		return util::Result<TemplateValue, TemplateError>::ok(
+		    parsed.has_value() ? TemplateValue{*parsed} : TemplateValue::undefined());
 	}
 
 	if (name == "toString") {
@@ -1447,8 +1477,8 @@ util::Result<TemplateValue, TemplateError> evalConversionOrOrderFilter(const std
 			return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
 		}
 		const auto strOpt = input.toString();
-		return util::Result<TemplateValue, TemplateError>::ok(strOpt.has_value() ? TemplateValue{*strOpt}
-		                                                                         : TemplateValue::undefined());
+		return util::Result<TemplateValue, TemplateError>::ok(
+		    strOpt.has_value() ? TemplateValue{*strOpt} : TemplateValue::undefined());
 	}
 
 	// min / max
@@ -1495,8 +1525,8 @@ std::string applyTrim(std::string_view inputStr) {
 	return std::string{inputStr.substr(start, end - start)};
 }
 
-util::Result<TemplateValue, TemplateError> evalReplaceFilter(const std::string& inputStr,
-                                                             const std::vector<TemplateValue>& args, SourceLoc loc) {
+util::Result<TemplateValue, TemplateError> evalReplaceFilter(
+    const std::string& inputStr, const std::vector<TemplateValue>& args, SourceLoc loc) {
 	if (auto err = checkArgCount(args, 2, "replace", loc); err.has_value()) {
 		return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
 	}
@@ -1519,9 +1549,8 @@ util::Result<TemplateValue, TemplateError> evalReplaceFilter(const std::string& 
 	return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{std::move(str)});
 }
 
-util::Result<TemplateValue, TemplateError> evalZeroArgStringFilter(const std::string& name, const std::string& inputStr,
-                                                                   const std::vector<TemplateValue>& args,
-                                                                   SourceLoc loc) {
+util::Result<TemplateValue, TemplateError> evalZeroArgStringFilter(
+    const std::string& name, const std::string& inputStr, const std::vector<TemplateValue>& args, SourceLoc loc) {
 	if (auto err = checkArgCount(args, 0, name, loc); err.has_value()) {
 		return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
 	}
@@ -1540,8 +1569,8 @@ util::Result<TemplateValue, TemplateError> evalZeroArgStringFilter(const std::st
 	return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{std::move(str)});
 }
 
-util::Result<TemplateValue, TemplateError> evalStringFilter(const std::string& name, const std::string& inputStr,
-                                                            const std::vector<TemplateValue>& args, SourceLoc loc) {
+util::Result<TemplateValue, TemplateError> evalStringFilter(
+    const std::string& name, const std::string& inputStr, const std::vector<TemplateValue>& args, SourceLoc loc) {
 	if (name == "upper" || name == "lower" || name == "trim" || name == "title") {
 		return evalZeroArgStringFilter(name, inputStr, args, loc);
 	}
@@ -1561,8 +1590,8 @@ util::Result<TemplateValue, TemplateError> evalStringFilter(const std::string& n
 	return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{inputStr + affix.value()});
 }
 
-util::Result<TemplateValue, TemplateError> evalJoinFilter(const std::vector<std::string>& list,
-                                                          const std::vector<TemplateValue>& args, SourceLoc loc) {
+util::Result<TemplateValue, TemplateError> evalJoinFilter(
+    const std::vector<std::string>& list, const std::vector<TemplateValue>& args, SourceLoc loc) {
 	if (args.size() > 1) {
 		return util::Result<TemplateValue, TemplateError>::err(makeError(loc, "filter 'join' accepts 0 or 1 argument"));
 	}
@@ -1585,8 +1614,7 @@ util::Result<TemplateValue, TemplateError> evalJoinFilter(const std::vector<std:
 }
 
 util::Result<TemplateValue, TemplateError> evalListFilter(const std::string& name, const TemplateValue& input,
-                                                          const std::string& inputStr,
-                                                          const std::vector<TemplateValue>& args, SourceLoc loc) {
+    const std::string& inputStr, const std::vector<TemplateValue>& args, SourceLoc loc) {
 	if (name == "length") {
 		if (auto err = checkArgCount(args, 0, name, loc); err.has_value()) {
 			return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
@@ -1632,8 +1660,8 @@ util::Result<TemplateValue, TemplateError> evalListFilter(const std::string& nam
 	return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{std::move(deduped)});
 }
 
-util::Result<TemplateValue, TemplateError> evalRegexFilter(const std::string& name, const std::string& inputStr,
-                                                           const std::vector<TemplateValue>& args, SourceLoc loc) {
+util::Result<TemplateValue, TemplateError> evalRegexFilter(
+    const std::string& name, const std::string& inputStr, const std::vector<TemplateValue>& args, SourceLoc loc) {
 	if (name == "regexReplace") {
 		if (auto err = checkArgCount(args, 2, name, loc); err.has_value()) {
 			return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
@@ -1689,14 +1717,14 @@ util::Result<TemplateValue, TemplateError> evalRegexFilter(const std::string& na
 
 	const int numGroups = regex.NumberOfCapturingGroups();
 	if (groupIndex < 0 || groupIndex > numGroups) {
-		return util::Result<TemplateValue, TemplateError>::err(
-		    makeError(loc, "capture group " + std::to_string(groupIndex) + " out of range (regex has " +
-			                   std::to_string(numGroups) + " capturing group(s))"));
+		return util::Result<TemplateValue, TemplateError>::err(makeError(loc,
+		    "capture group " + std::to_string(groupIndex) + " out of range (regex has " + std::to_string(numGroups) +
+		        " capturing group(s))"));
 	}
 
 	std::vector<re2::StringPiece> submatches(static_cast<std::size_t>(numGroups) + 1);
 	if (!regex.Match(inputStr, 0, inputStr.size(), re2::RE2::UNANCHORED, submatches.data(),
-	                 static_cast<int>(submatches.size()))) {
+	        static_cast<int>(submatches.size()))) {
 		return util::Result<TemplateValue, TemplateError>::ok(TemplateValue::undefined());
 	}
 
@@ -1707,8 +1735,8 @@ util::Result<TemplateValue, TemplateError> evalRegexFilter(const std::string& na
 	return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{std::string{matched.data(), matched.size()}});
 }
 
-util::Result<TemplateValue, TemplateError> evalOrderingComparison(BinaryOp op, const TemplateValue& lhs,
-                                                                  const TemplateValue& rhs, SourceLoc loc) {
+util::Result<TemplateValue, TemplateError> evalOrderingComparison(
+    BinaryOp op, const TemplateValue& lhs, const TemplateValue& rhs, SourceLoc loc) {
 	const auto cmp = lhs.compare(rhs);
 	if (!cmp.has_value()) {
 		return util::Result<TemplateValue, TemplateError>::err(
@@ -1727,8 +1755,8 @@ util::Result<TemplateValue, TemplateError> evalOrderingComparison(BinaryOp op, c
 	return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{res});
 }
 
-util::Result<TemplateValue, TemplateError> evalMembershipOp(BinaryOp op, const TemplateValue& lhs,
-                                                            const TemplateValue& rhs) {
+util::Result<TemplateValue, TemplateError> evalMembershipOp(
+    BinaryOp op, const TemplateValue& lhs, const TemplateValue& rhs) {
 	bool contained = false;
 	if (const auto needle = lhs.toString(); needle.has_value()) {
 		if (rhs.isList()) {
@@ -1740,8 +1768,8 @@ util::Result<TemplateValue, TemplateError> evalMembershipOp(BinaryOp op, const T
 	return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{op == BinaryOp::In ? contained : !contained});
 }
 
-util::Result<TemplateValue, TemplateError> evalMatchesOp(const TemplateValue& lhs, const TemplateValue& rhs,
-                                                         SourceLoc loc) {
+util::Result<TemplateValue, TemplateError> evalMatchesOp(
+    const TemplateValue& lhs, const TemplateValue& rhs, SourceLoc loc) {
 	const auto patternStr = rhs.toString();
 	if (!patternStr.has_value()) {
 		return util::Result<TemplateValue, TemplateError>::err(
@@ -1763,7 +1791,7 @@ util::Result<TemplateValue, TemplateError> evalMatchesOp(const TemplateValue& lh
 
 class Evaluator {
   public:
-	explicit Evaluator(const TemplateContext& ctx) noexcept : context(&ctx) {}
+	explicit Evaluator(const TemplateContext& ctx) : context(&ctx) {}
 
 	util::Result<std::string, TemplateError> renderNodes(const std::vector<NodePtr>& nodes) {
 		std::string output;

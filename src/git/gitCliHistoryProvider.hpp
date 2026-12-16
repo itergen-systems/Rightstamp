@@ -17,8 +17,8 @@ namespace rightstamp::git {
 
 class GitCliHistoryProvider final : public HistoryProvider {
   public:
-	[[nodiscard]] static util::Result<std::unique_ptr<GitCliHistoryProvider>, std::string>
-	create(const std::filesystem::path& repoRoot, bool followRenames = true);
+	[[nodiscard]] static util::Result<std::unique_ptr<GitCliHistoryProvider>, std::string> create(
+	    const std::filesystem::path& repoRoot, bool followRenames = true);
 
 	[[nodiscard]] util::Result<FileHistory, std::string> fileHistory(std::string_view repoRelativePath) const override;
 

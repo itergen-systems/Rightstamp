@@ -68,8 +68,6 @@ struct PipelineSummary {
 /// `repoFiles` provides the repository's known file list (used for full-repo scans
 /// and for filtering expanded directories when `config.git.respectGitignore` is true).
 [[nodiscard]] util::Result<PipelineSummary, std::string> runPipeline(const config::Config& config,
-                                                                     git::HistoryProvider& historyProvider,
-                                                                     const PipelineOptions& options,
-                                                                     std::span<const std::string> repoFiles = {});
+    git::HistoryProvider& historyProvider, const PipelineOptions& options, std::span<const std::string> repoFiles = {});
 
 } // namespace rightstamp::engine

@@ -58,8 +58,8 @@ class MapHistoryProvider final : public rightstamp::git::HistoryProvider {
 	std::optional<std::string> user = std::string{"Sam"};
 	std::map<std::string, rightstamp::git::FileHistory, std::less<>> entries;
 
-	[[nodiscard]] rightstamp::util::Result<rightstamp::git::FileHistory, std::string>
-	fileHistory(std::string_view repoRelativePath) const override {
+	[[nodiscard]] rightstamp::util::Result<rightstamp::git::FileHistory, std::string> fileHistory(
+	    std::string_view repoRelativePath) const override {
 		if (const auto it = entries.find(repoRelativePath); it != entries.end()) {
 			return rightstamp::util::Result<rightstamp::git::FileHistory, std::string>::ok(it->second);
 		}
@@ -144,11 +144,12 @@ TEST_CASE("runPipeline applies migration ForceCurrentOnWrite, dry-run, and error
 	const auto cfg = loadSimpleConfig();
 
 	// Clean tracked file (2023-2024) ALREADY having a valid 2023-2024 header -> must stay Unchanged!
-	dir.writeFile("src/compliant.cpp", "/*\n"
-	                                   " * Copyright (c) 2023-2024 Itergen Systems Ltd.\n"
-	                                   " */\n"
-	                                   "\n"
-	                                   "int ok() { return 1; }\n");
+	dir.writeFile("src/compliant.cpp",
+	    "/*\n"
+	    " * Copyright (c) 2023-2024 Itergen Systems Ltd.\n"
+	    " */\n"
+	    "\n"
+	    "int ok() { return 1; }\n");
 
 	// Clean tracked file (2023-2024) MISSING a header (initial migration) -> fix must write 2023-2026!
 	dir.writeFile("src/migrate.cpp", "int migrate() { return 2; }\n");

@@ -61,16 +61,16 @@ struct TempGitRepo {
 	}
 
 	void commitAs(std::string_view message, std::string_view authorName, std::string_view authorEmail,
-	              std::string_view isoDate) const {
+	    std::string_view isoDate) const {
 		runGitOk({"commit", "--no-gpg-sign", "-m", std::string{message}},
-		         {
-		             {"GIT_AUTHOR_NAME", std::string{authorName}},
-		             {"GIT_AUTHOR_EMAIL", std::string{authorEmail}},
-		             {"GIT_AUTHOR_DATE", std::string{isoDate}},
-		             {"GIT_COMMITTER_NAME", std::string{authorName}},
-		             {"GIT_COMMITTER_EMAIL", std::string{authorEmail}},
-		             {"GIT_COMMITTER_DATE", std::string{isoDate}},
-		         });
+		    {
+		        {"GIT_AUTHOR_NAME", std::string{authorName}},
+		        {"GIT_AUTHOR_EMAIL", std::string{authorEmail}},
+		        {"GIT_AUTHOR_DATE", std::string{isoDate}},
+		        {"GIT_COMMITTER_NAME", std::string{authorName}},
+		        {"GIT_COMMITTER_EMAIL", std::string{authorEmail}},
+		        {"GIT_COMMITTER_DATE", std::string{isoDate}},
+		    });
 	}
 };
 
@@ -105,8 +105,8 @@ TEST_CASE("GitCliHistoryProvider handles brand-new unborn repository gracefully"
 	REQUIRE(provider.preloadAll().hasValue());
 }
 
-TEST_CASE("GitCliHistoryProvider tracks rename chains, staged renames, dirty files, and bulk preload",
-          "[git][integration]") {
+TEST_CASE(
+    "GitCliHistoryProvider tracks rename chains, staged renames, dirty files, and bulk preload", "[git][integration]") {
 	const TempGitRepo repo{"renames_and_preload"};
 
 	// 2022: initial multi-line file created by Alice (enough unchanged lines for git rename detection)
@@ -221,8 +221,8 @@ TEST_CASE("GitCliHistoryProvider tracks rename chains, staged renames, dirty fil
 	}
 }
 
-TEST_CASE("GitCliHistoryProvider detects shallow clones and respects .gitignore when listing files",
-          "[git][integration]") {
+TEST_CASE(
+    "GitCliHistoryProvider detects shallow clones and respects .gitignore when listing files", "[git][integration]") {
 	const TempGitRepo repo{"shallow_and_ignore"};
 	repo.writeFile(".gitignore", "ignored.cpp\n");
 	repo.writeFile("a.cpp", "int a() { return 1; }\n");

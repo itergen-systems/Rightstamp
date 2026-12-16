@@ -12,8 +12,8 @@ namespace rightstamp::config {
 
 /// Parses and validates a Rightstamp TOML configuration from an in-memory string.
 /// If baseDir is provided, relative `[[license]].file` paths are resolved against it.
-[[nodiscard]] util::Result<Config, std::vector<Diagnostic>>
-loadConfigFromString(std::string_view tomlContent, const std::optional<std::filesystem::path>& baseDir = std::nullopt);
+[[nodiscard]] util::Result<Config, std::vector<Diagnostic>> loadConfigFromString(
+    std::string_view tomlContent, const std::optional<std::filesystem::path>& baseDir = std::nullopt);
 
 /// Reads, parses, and validates a Rightstamp TOML configuration file from disk.
 [[nodiscard]] util::Result<Config, std::vector<Diagnostic>> loadConfigFromFile(const std::filesystem::path& filePath);

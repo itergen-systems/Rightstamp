@@ -129,8 +129,8 @@ bool lineStartsWithPrefix(std::string_view lineText, std::string_view prefixToke
 	return true;
 }
 
-std::optional<ExtractedComment> tryExtractBlockComment(std::string_view text, std::size_t startOffset,
-                                                       const CommentStyle& style) {
+std::optional<ExtractedComment> tryExtractBlockComment(
+    std::string_view text, std::size_t startOffset, const CommentStyle& style) {
 	const std::string_view remaining = text.substr(startOffset);
 	if (!remaining.starts_with(style.open)) {
 		return std::nullopt;
@@ -195,8 +195,8 @@ std::optional<ExtractedComment> tryExtractBlockComment(std::string_view text, st
 	return extracted;
 }
 
-std::optional<ExtractedComment> tryExtractLineComment(std::string_view text, std::size_t startOffset,
-                                                      const CommentStyle& style) {
+std::optional<ExtractedComment> tryExtractLineComment(
+    std::string_view text, std::size_t startOffset, const CommentStyle& style) {
 	const std::string_view prefixToken = trimRightHorizontal(style.line);
 	if (prefixToken.empty()) {
 		return std::nullopt;
@@ -293,8 +293,8 @@ std::string CommentStyle::format(std::string_view headerText, std::string_view l
 	return out;
 }
 
-std::optional<ExtractedComment> extractLeadingComment(std::string_view text, std::size_t startOffset,
-                                                      std::span<const CommentStyle> acceptedStyles) {
+std::optional<ExtractedComment> extractLeadingComment(
+    std::string_view text, std::size_t startOffset, std::span<const CommentStyle> acceptedStyles) {
 	if (startOffset >= text.size() || acceptedStyles.empty()) {
 		return std::nullopt;
 	}
@@ -313,9 +313,8 @@ std::optional<ExtractedComment> extractLeadingComment(std::string_view text, std
 	}
 
 	// Sort block openers longest-first (e.g. `/**` before `/*`).
-	std::ranges::stable_sort(blockStyles, [](const CommentStyle* lhs, const CommentStyle* rhs) {
-		return lhs->open.size() > rhs->open.size();
-	});
+	std::ranges::stable_sort(blockStyles,
+	    [](const CommentStyle* lhs, const CommentStyle* rhs) { return lhs->open.size() > rhs->open.size(); });
 
 	for (const CommentStyle* style : blockStyles) {
 		if (auto found = tryExtractBlockComment(text, startOffset, *style); found.has_value()) {

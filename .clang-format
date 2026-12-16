@@ -23,6 +23,8 @@ AllowShortIfStatementsOnASingleLine: Never
 AllowShortLoopsOnASingleLine: false
 
 # Spacing and alignment
+AlignAfterOpenBracket: DontAlign
+AlignOperands: DontAlign
 Cpp11BracedListStyle: true
 SpaceBeforeParens: ControlStatements
 PointerAlignment: Left

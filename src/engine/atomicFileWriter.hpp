@@ -10,7 +10,7 @@ namespace rightstamp::engine {
 
 /// Atomically writes content to targetPath via a same-directory temporary file
 /// and atomic rename/replace, preserving file permissions where supported.
-[[nodiscard]] util::Result<bool, std::string> atomicWriteFile(const std::filesystem::path& targetPath,
-                                                              std::string_view content);
+[[nodiscard]] util::Result<bool, std::string> atomicWriteFile(
+    const std::filesystem::path& targetPath, std::string_view content);
 
 } // namespace rightstamp::engine

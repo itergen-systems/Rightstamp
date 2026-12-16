@@ -26,12 +26,12 @@ struct YearRange {
 [[nodiscard]] int systemCurrentYear();
 
 /// Computes the copyright startYear and endYear from file history, injected currentYear, and mode.
-[[nodiscard]] YearRange resolveYears(const FileHistory& history, int currentYear,
-                                     YearMode mode = YearMode::CheckOrClean);
+[[nodiscard]] YearRange resolveYears(
+    const FileHistory& history, int currentYear, YearMode mode = YearMode::CheckOrClean);
 
 /// Computes the effective deduplicated chronological author list, appending currentUserName
 /// for untracked or locally modified files when not already present.
-[[nodiscard]] std::vector<std::string> resolveAuthors(const FileHistory& history,
-                                                      const std::optional<std::string>& currentUserName);
+[[nodiscard]] std::vector<std::string> resolveAuthors(
+    const FileHistory& history, const std::optional<std::string>& currentUserName);
 
 } // namespace rightstamp::git

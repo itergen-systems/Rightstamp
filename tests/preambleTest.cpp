@@ -28,7 +28,7 @@ TEST_CASE("scanPreamble detects single and stacked language preambles", "[docume
 		const auto span = scanPreamble(text);
 		REQUIRE(span.hasPreamble());
 		REQUIRE(text.substr(span.startOffset, span.endOffset - span.startOffset) ==
-		        "#!/usr/bin/env python3\n# -*- coding: utf-8 -*-");
+		    "#!/usr/bin/env python3\n# -*- coding: utf-8 -*-");
 	}
 
 	SECTION("PEP 263 encoding comment on line 0 without shebang") {
@@ -47,8 +47,8 @@ TEST_CASE("scanPreamble detects single and stacked language preambles", "[docume
 		constexpr std::string_view cliPhp = "#!/usr/bin/env php\n<?php\necho 1;\n";
 		const auto cliSpan = scanPreamble(cliPhp);
 		REQUIRE(cliSpan.hasPreamble());
-		REQUIRE(cliPhp.substr(cliSpan.startOffset, cliSpan.endOffset - cliSpan.startOffset) ==
-		        "#!/usr/bin/env php\n<?php");
+		REQUIRE(
+		    cliPhp.substr(cliSpan.startOffset, cliSpan.endOffset - cliSpan.startOffset) == "#!/usr/bin/env php\n<?php");
 
 		// Inline PHP with code on the same line is not treated as a standalone preamble line
 		REQUIRE_FALSE(scanPreamble("<?php echo 1; ?>\n").hasPreamble());
@@ -63,9 +63,9 @@ TEST_CASE("scanPreamble detects single and stacked language preambles", "[docume
 		const auto span = scanPreamble(xhtml);
 		REQUIRE(span.hasPreamble());
 		REQUIRE(xhtml.substr(span.startOffset, span.endOffset - span.startOffset) ==
-		        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-		        "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\"\n"
-		        "  \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">");
+		    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		    "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\"\n"
+		    "  \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">");
 	}
 
 	SECTION("Go build tags stacked") {
@@ -76,6 +76,6 @@ TEST_CASE("scanPreamble detects single and stacked language preambles", "[docume
 		const auto span = scanPreamble(goText);
 		REQUIRE(span.hasPreamble());
 		REQUIRE(goText.substr(span.startOffset, span.endOffset - span.startOffset) ==
-		        "//go:build linux && amd64\n// +build linux,amd64");
+		    "//go:build linux && amd64\n// +build linux,amd64");
 	}
 }

@@ -21,7 +21,7 @@ namespace {
 
 std::string_view trimWhitespace(std::string_view text) {
 	while (!text.empty() &&
-	       (text.front() == ' ' || text.front() == '\t' || text.front() == '\r' || text.front() == '\n')) {
+	    (text.front() == ' ' || text.front() == '\t' || text.front() == '\r' || text.front() == '\n')) {
 		text.remove_prefix(1);
 	}
 	while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' || text.back() == '\n')) {
@@ -71,8 +71,8 @@ std::vector<std::string> buildChronologicalAuthors(const std::vector<std::string
 	return chronological;
 }
 
-util::Result<ProcessOutput, std::string> runGit(const std::filesystem::path& repoRoot,
-                                                std::vector<std::string> gitArgs) {
+util::Result<ProcessOutput, std::string> runGit(
+    const std::filesystem::path& repoRoot, std::vector<std::string> gitArgs) {
 	std::vector<std::string> fullArgs;
 	fullArgs.reserve(gitArgs.size() + 3);
 	fullArgs.emplace_back("git");
@@ -85,7 +85,7 @@ util::Result<ProcessOutput, std::string> runGit(const std::filesystem::path& rep
 }
 
 void parsePorcelainStatus(std::string_view statusOutput, std::set<std::string, std::less<>>& localChangedPaths,
-                          std::map<std::string, std::string, std::less<>>& stagedRenameSources) {
+    std::map<std::string, std::string, std::less<>>& stagedRenameSources) {
 	const auto records = splitNullSeparated(statusOutput);
 	for (std::size_t i = 0; i < records.size(); ++i) {
 		const std::string_view record = records[i];
@@ -130,7 +130,7 @@ struct Transition {
 using AliasMap = std::map<std::string, std::vector<std::size_t>, std::less<>>;
 
 void recordCommitTouch(const std::string& path, int commitYear, const std::string& author,
-                       const AliasMap& activeAliases, std::vector<BulkEntry>& entries) {
+    const AliasMap& activeAliases, std::vector<BulkEntry>& entries) {
 	const auto it = activeAliases.find(path);
 	if (it == activeAliases.end()) {
 		return;
@@ -179,8 +179,8 @@ void applyCommitTransitions(const std::vector<Transition>& transitions, AliasMap
 }
 
 void consumeStatusToken(const std::vector<std::string_view>& tokens, std::size_t& tokIdx, int commitYear,
-                        const std::string& author, bool followRenames, const AliasMap& activeAliases,
-                        std::vector<BulkEntry>& entries, std::vector<Transition>& transitions) {
+    const std::string& author, bool followRenames, const AliasMap& activeAliases, std::vector<BulkEntry>& entries,
+    std::vector<Transition>& transitions) {
 	std::string_view statusTok = tokens[tokIdx++];
 	while (!statusTok.empty() && (statusTok.front() == '\n' || statusTok.front() == '\r')) {
 		statusTok.remove_prefix(1);
@@ -215,8 +215,8 @@ void consumeStatusToken(const std::vector<std::string_view>& tokens, std::size_t
 	}
 }
 
-void processBulkCommitChunk(std::string_view chunk, bool followRenames, AliasMap& activeAliases,
-                            std::vector<BulkEntry>& entries) {
+void processBulkCommitChunk(
+    std::string_view chunk, bool followRenames, AliasMap& activeAliases, std::vector<BulkEntry>& entries) {
 	const std::size_t usPos = chunk.find('\x1f');
 	const std::size_t gsPos = chunk.find('\x1d');
 	if (usPos == std::string_view::npos || gsPos == std::string_view::npos || gsPos <= usPos) {
@@ -279,8 +279,8 @@ void parseSingleLogLine(std::string_view line, FileHistory& history, std::vector
 GitCliHistoryProvider::GitCliHistoryProvider(std::filesystem::path root, bool follow)
     : repoRoot(std::move(root)), followRenames(follow) {}
 
-util::Result<std::unique_ptr<GitCliHistoryProvider>, std::string>
-GitCliHistoryProvider::create(const std::filesystem::path& repoRoot, bool followRenames) {
+util::Result<std::unique_ptr<GitCliHistoryProvider>, std::string> GitCliHistoryProvider::create(
+    const std::filesystem::path& repoRoot, bool followRenames) {
 	auto checkRepo = runGit(repoRoot, {"rev-parse", "--is-inside-work-tree"});
 	if (!checkRepo) {
 		return util::Result<std::unique_ptr<GitCliHistoryProvider>, std::string>::err(checkRepo.error());
@@ -328,8 +328,8 @@ util::Result<bool, std::string> GitCliHistoryProvider::isShallowRepository() con
 		return util::Result<bool, std::string>::err(res.error());
 	}
 	if (res.value().exitCode != 0) {
-		return util::Result<bool, std::string>::err("git rev-parse --is-shallow-repository failed: " +
-		                                            std::string{trimWhitespace(res.value().stderrData)});
+		return util::Result<bool, std::string>::err(
+		    "git rev-parse --is-shallow-repository failed: " + std::string{trimWhitespace(res.value().stderrData)});
 	}
 	return util::Result<bool, std::string>::ok(trimWhitespace(res.value().stdoutData) == "true");
 }
@@ -350,8 +350,8 @@ util::Result<bool, std::string> GitCliHistoryProvider::preloadAll() {
 		return util::Result<bool, std::string>::err(treeRes.error());
 	}
 	if (treeRes.value().exitCode != 0) {
-		return util::Result<bool, std::string>::err("git ls-tree failed: " +
-		                                            std::string{trimWhitespace(treeRes.value().stderrData)});
+		return util::Result<bool, std::string>::err(
+		    "git ls-tree failed: " + std::string{trimWhitespace(treeRes.value().stderrData)});
 	}
 
 	std::vector<BulkEntry> entries;
@@ -374,7 +374,12 @@ util::Result<bool, std::string> GitCliHistoryProvider::preloadAll() {
 	}
 
 	std::vector<std::string> logArgs{
-	    "log", "--format=%x1e%aI%x1f%aN%x1d", "--name-status", "-z", followRenames ? "-M" : "--no-renames", "HEAD",
+	    "log",
+	    "--format=%x1e%aI%x1f%aN%x1d",
+	    "--name-status",
+	    "-z",
+	    followRenames ? "-M" : "--no-renames",
+	    "HEAD",
 	};
 
 	auto logRes = runGit(repoRoot, std::move(logArgs));
@@ -382,8 +387,8 @@ util::Result<bool, std::string> GitCliHistoryProvider::preloadAll() {
 		return util::Result<bool, std::string>::err(logRes.error());
 	}
 	if (logRes.value().exitCode != 0) {
-		return util::Result<bool, std::string>::err("git log failed: " +
-		                                            std::string{trimWhitespace(logRes.value().stderrData)});
+		return util::Result<bool, std::string>::err(
+		    "git log failed: " + std::string{trimWhitespace(logRes.value().stderrData)});
 	}
 
 	const std::string_view output = logRes.value().stdoutData;
@@ -392,8 +397,8 @@ util::Result<bool, std::string> GitCliHistoryProvider::preloadAll() {
 	while (commitStart != std::string_view::npos && !activeAliases.empty()) {
 		const std::size_t nextCommit = output.find('\x1e', commitStart + 1);
 		const std::string_view chunk = (nextCommit == std::string_view::npos)
-		                                   ? output.substr(commitStart + 1)
-		                                   : output.substr(commitStart + 1, nextCommit - (commitStart + 1));
+		    ? output.substr(commitStart + 1)
+		    : output.substr(commitStart + 1, nextCommit - (commitStart + 1));
 		commitStart = nextCommit;
 		processBulkCommitChunk(chunk, followRenames, activeAliases, entries);
 	}
@@ -411,8 +416,8 @@ util::Result<bool, std::string> GitCliHistoryProvider::preloadAll() {
 	return util::Result<bool, std::string>::ok(true);
 }
 
-util::Result<FileHistory, std::string>
-GitCliHistoryProvider::querySingleFileHistory(std::string_view normalizedPath) const {
+util::Result<FileHistory, std::string> GitCliHistoryProvider::querySingleFileHistory(
+    std::string_view normalizedPath) const {
 	FileHistory history;
 	history.hasLocalChanges = localChangedPaths.contains(normalizedPath);
 
@@ -441,7 +446,7 @@ GitCliHistoryProvider::querySingleFileHistory(std::string_view normalizedPath) c
 	}
 	if (res.value().exitCode != 0) {
 		return util::Result<FileHistory, std::string>::err("git log failed for '" + std::string{normalizedPath} +
-		                                                   "': " + std::string{trimWhitespace(res.value().stderrData)});
+		    "': " + std::string{trimWhitespace(res.value().stderrData)});
 	}
 
 	std::vector<std::string> revAuthors;
@@ -491,8 +496,8 @@ util::Result<FileHistory, std::string> GitCliHistoryProvider::fileHistory(std::s
 	return querySingleFileHistory(normalized);
 }
 
-util::Result<std::vector<std::string>, std::string>
-GitCliHistoryProvider::listRepositoryFiles(bool respectGitignore) const {
+util::Result<std::vector<std::string>, std::string> GitCliHistoryProvider::listRepositoryFiles(
+    bool respectGitignore) const {
 	std::vector<std::string> args{"ls-files", "-z", "--cached", "--others"};
 	if (respectGitignore) {
 		args.emplace_back("--exclude-standard");

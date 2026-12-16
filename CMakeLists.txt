@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.25)
 
 option(RIGHTSTAMP_BUILD_TESTS "Build the Rightstamp test suite" ON)
 option(RIGHTSTAMP_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+option(RIGHTSTAMP_STATIC_STDLIB "Link libstdc++ and libgcc statically on Linux" OFF)
+set(RIGHTSTAMP_VERSION_OVERRIDE "" CACHE STRING "Override embedded Rightstamp version (e.g. from release tag)")
 
 if(RIGHTSTAMP_BUILD_TESTS)
 	list(APPEND VCPKG_MANIFEST_FEATURES "tests")

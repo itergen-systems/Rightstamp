@@ -31,7 +31,7 @@ class StyleRegistry {
 	/// Adds a user style mapping rule (first matching user rule wins per filename/extension).
 	/// If acceptStyles is empty, defaults to {primaryStyle}. primaryStyle is always accepted.
 	void addRule(std::span<const std::string> extensions, std::span<const std::string> filenames,
-	             std::string primaryStyle, std::vector<std::string> acceptStyles = {});
+	    std::string primaryStyle, std::vector<std::string> acceptStyles = {});
 
 	[[nodiscard]] std::optional<CommentStyle> findStyleDefinition(std::string_view name) const;
 

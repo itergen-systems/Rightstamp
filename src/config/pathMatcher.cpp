@@ -90,8 +90,8 @@ util::Result<char, std::string> readClassChar(std::string_view pattern, std::siz
 	return util::Result<char, std::string>::ok(escaped);
 }
 
-std::optional<std::string> appendCharClassAtom(std::string_view pattern, std::size_t& index, bool negated,
-                                               std::string& body) {
+std::optional<std::string> appendCharClassAtom(
+    std::string_view pattern, std::size_t& index, bool negated, std::string& body) {
 	auto startChar = readClassChar(pattern, index);
 	if (!startChar) {
 		return std::move(startChar).error();
@@ -193,8 +193,8 @@ void translateStars(std::string_view rawPattern, std::size_t& index, std::string
 	}
 }
 
-std::optional<std::string> translateGlobToken(std::string_view rawPattern, std::size_t& index, std::size_t& braceDepth,
-                                              std::string& out) {
+std::optional<std::string> translateGlobToken(
+    std::string_view rawPattern, std::size_t& index, std::size_t& braceDepth, std::string& out) {
 	const char ch = rawPattern[index];
 	if (ch == '\\') {
 		if (index + 1 >= rawPattern.size()) {
@@ -288,8 +288,8 @@ util::Result<std::shared_ptr<const re2::RE2>, std::string> compileRe2(std::strin
 
 } // namespace
 
-PathMatcher::PathMatcher(std::string rawPatternText, PatternKind kindValue,
-                         std::shared_ptr<const re2::RE2> compiledRegex)
+PathMatcher::PathMatcher(
+    std::string rawPatternText, PatternKind kindValue, std::shared_ptr<const re2::RE2> compiledRegex)
     : raw(std::move(rawPatternText)), patternKind(kindValue), regex(std::move(compiledRegex)) {}
 
 util::Result<PathMatcher, std::string> PathMatcher::compile(std::string_view pattern) {
@@ -304,8 +304,8 @@ util::Result<PathMatcher, std::string> PathMatcher::compile(std::string_view pat
 		}
 		auto compiled = compileRe2(expr);
 		if (!compiled) {
-			return util::Result<PathMatcher, std::string>::err("invalid regex '" + std::string{expr} +
-			                                                   "': " + compiled.error());
+			return util::Result<PathMatcher, std::string>::err(
+			    "invalid regex '" + std::string{expr} + "': " + compiled.error());
 		}
 		return util::Result<PathMatcher, std::string>::ok(
 		    PathMatcher{std::string{pattern}, PatternKind::Regex, std::move(compiled).value()});
@@ -318,8 +318,8 @@ util::Result<PathMatcher, std::string> PathMatcher::compile(std::string_view pat
 
 	auto compiled = compileRe2(regexText.value());
 	if (!compiled) {
-		return util::Result<PathMatcher, std::string>::err("failed to compile glob '" + std::string{pattern} +
-		                                                   "': " + compiled.error());
+		return util::Result<PathMatcher, std::string>::err(
+		    "failed to compile glob '" + std::string{pattern} + "': " + compiled.error());
 	}
 
 	return util::Result<PathMatcher, std::string>::ok(

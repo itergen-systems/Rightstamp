@@ -18,8 +18,8 @@ struct ParseState {
 	bool stopEarly = false;
 };
 
-std::optional<std::string> parseConfigOption(std::span<const std::string_view> args, std::size_t& index,
-                                             CliOptions& options) {
+std::optional<std::string> parseConfigOption(
+    std::span<const std::string_view> args, std::size_t& index, CliOptions& options) {
 	const std::string_view arg = args[index];
 	if (arg == "-c" || arg == "--config") {
 		if (index + 1 >= args.size()) {

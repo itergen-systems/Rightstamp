@@ -155,8 +155,8 @@ std::string drainPipe(HANDLE pipe) {
 	std::string data;
 	std::array<char, 4096> buffer{};
 	DWORD bytesRead = 0;
-	while (ReadFile(pipe, buffer.data(), static_cast<DWORD>(buffer.size()), &bytesRead, nullptr) != 0 &&
-	       bytesRead > 0) {
+	while (
+	    ReadFile(pipe, buffer.data(), static_cast<DWORD>(buffer.size()), &bytesRead, nullptr) != 0 && bytesRead > 0) {
 		data.append(buffer.data(), static_cast<std::size_t>(bytesRead));
 	}
 	return data;
@@ -180,8 +180,8 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 	HANDLE stdoutReadRaw = nullptr;
 	HANDLE stdoutWriteRaw = nullptr;
 	if (CreatePipe(&stdoutReadRaw, &stdoutWriteRaw, &sa, 0) == 0) {
-		return util::Result<ProcessOutput, std::string>::err("failed to create stdout pipe: " +
-		                                                     formatWin32Error(GetLastError()));
+		return util::Result<ProcessOutput, std::string>::err(
+		    "failed to create stdout pipe: " + formatWin32Error(GetLastError()));
 	}
 	HandleGuard stdoutRead{stdoutReadRaw};
 	HandleGuard stdoutWrite{stdoutWriteRaw};
@@ -190,15 +190,15 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 	HANDLE stderrReadRaw = nullptr;
 	HANDLE stderrWriteRaw = nullptr;
 	if (CreatePipe(&stderrReadRaw, &stderrWriteRaw, &sa, 0) == 0) {
-		return util::Result<ProcessOutput, std::string>::err("failed to create stderr pipe: " +
-		                                                     formatWin32Error(GetLastError()));
+		return util::Result<ProcessOutput, std::string>::err(
+		    "failed to create stderr pipe: " + formatWin32Error(GetLastError()));
 	}
 	HandleGuard stderrRead{stderrReadRaw};
 	HandleGuard stderrWrite{stderrWriteRaw};
 	SetHandleInformation(stderrRead.handle, HANDLE_FLAG_INHERIT, 0);
 
-	HandleGuard nulInput{CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING,
-	                                 FILE_ATTRIBUTE_NORMAL, nullptr)};
+	HandleGuard nulInput{CreateFileW(
+	    L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
 
 	STARTUPINFOW si{};
 	si.cb = sizeof(STARTUPINFOW);
@@ -230,8 +230,8 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 	    CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, TRUE, creationFlags, envPtr, cwdPtr, &si, &pi);
 	if (started == 0) {
 		const DWORD err = GetLastError();
-		return util::Result<ProcessOutput, std::string>::err("failed to execute '" + request.args.front() +
-		                                                     "': " + formatWin32Error(err));
+		return util::Result<ProcessOutput, std::string>::err(
+		    "failed to execute '" + request.args.front() + "': " + formatWin32Error(err));
 	}
 
 	HandleGuard processHandle{pi.hProcess};
@@ -301,7 +301,7 @@ struct FdGuard {
 };
 
 [[noreturn]] void execChildProcess(const ProcessRequest& request, FdGuard& stdoutRead, FdGuard& stdoutWrite,
-                                   FdGuard& stderrRead, FdGuard& stderrWrite) {
+    FdGuard& stderrRead, FdGuard& stderrWrite) {
 	if (!request.workingDirectory.empty()) {
 		if (::chdir(request.workingDirectory.c_str()) != 0) {
 			::_exit(127);
@@ -411,16 +411,16 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 
 	std::array<int, 2> stdoutPipe{-1, -1};
 	if (::pipe(stdoutPipe.data()) != 0) {
-		return util::Result<ProcessOutput, std::string>::err(std::string{"failed to create stdout pipe: "} +
-		                                                     std::strerror(errno));
+		return util::Result<ProcessOutput, std::string>::err(
+		    std::string{"failed to create stdout pipe: "} + std::strerror(errno));
 	}
 	FdGuard stdoutRead{stdoutPipe[0]};
 	FdGuard stdoutWrite{stdoutPipe[1]};
 
 	std::array<int, 2> stderrPipe{-1, -1};
 	if (::pipe(stderrPipe.data()) != 0) {
-		return util::Result<ProcessOutput, std::string>::err(std::string{"failed to create stderr pipe: "} +
-		                                                     std::strerror(errno));
+		return util::Result<ProcessOutput, std::string>::err(
+		    std::string{"failed to create stderr pipe: "} + std::strerror(errno));
 	}
 	FdGuard stderrRead{stderrPipe[0]};
 	FdGuard stderrWrite{stderrPipe[1]};

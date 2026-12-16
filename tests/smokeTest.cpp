@@ -14,8 +14,8 @@ class StubHistoryProvider final : public rightstamp::git::HistoryProvider {
   public:
 	explicit StubHistoryProvider(rightstamp::git::FileHistory fileHist) : stubHistory(std::move(fileHist)) {}
 
-	[[nodiscard]] rightstamp::util::Result<rightstamp::git::FileHistory, std::string>
-	fileHistory(std::string_view /*repoRelativePath*/) const override {
+	[[nodiscard]] rightstamp::util::Result<rightstamp::git::FileHistory, std::string> fileHistory(
+	    std::string_view /*repoRelativePath*/) const override {
 		return rightstamp::util::Result<rightstamp::git::FileHistory, std::string>::ok(stubHistory);
 	}
 

@@ -37,8 +37,8 @@ std::filesystem::path normalizeExistingRoot(const std::filesystem::path& path) {
 	return canonical;
 }
 
-std::optional<std::string> toRepoRelativeIfInside(const std::filesystem::path& candidatePath,
-                                                  const std::filesystem::path& canonicalRoot) {
+std::optional<std::string> toRepoRelativeIfInside(
+    const std::filesystem::path& candidatePath, const std::filesystem::path& canonicalRoot) {
 	const std::filesystem::path parent = candidatePath.parent_path();
 	const std::filesystem::path resolvedParent = parent.empty() ? canonicalRoot : normalizeExistingRoot(parent);
 	const std::filesystem::path resolvedPath = resolvedParent / candidatePath.filename();
@@ -101,10 +101,8 @@ void recordReport(PipelineSummary& summary, std::string path, FileStatus status,
 }
 
 void expandDirectoryTargets(const std::filesystem::path& candidate, const std::string& rawArg,
-                            const std::filesystem::path& canonicalRoot,
-                            const std::set<std::string, std::less<>>& allowedRepoFiles,
-                            std::set<std::string, std::less<>>& seenTargets, std::vector<std::string>& targetFiles,
-                            PipelineSummary& summary) {
+    const std::filesystem::path& canonicalRoot, const std::set<std::string, std::less<>>& allowedRepoFiles,
+    std::set<std::string, std::less<>>& seenTargets, std::vector<std::string>& targetFiles, PipelineSummary& summary) {
 	const std::filesystem::path canonicalDir = normalizeExistingRoot(candidate);
 	const std::filesystem::path dirRel = canonicalDir.lexically_relative(canonicalRoot);
 	const std::string dirRelStr = dirRel.generic_string();
@@ -153,10 +151,8 @@ struct TargetResolution {
 };
 
 void resolveSingleExplicitPath(const std::string& rawArg, const std::filesystem::path& canonicalRoot,
-                               const std::filesystem::path& baseWorkingDir,
-                               const std::set<std::string, std::less<>>& allowedRepoFiles,
-                               std::set<std::string, std::less<>>& seenTargets, std::vector<std::string>& targetFiles,
-                               PipelineSummary& summary) {
+    const std::filesystem::path& baseWorkingDir, const std::set<std::string, std::less<>>& allowedRepoFiles,
+    std::set<std::string, std::less<>>& seenTargets, std::vector<std::string>& targetFiles, PipelineSummary& summary) {
 	std::filesystem::path candidate{rawArg};
 	if (candidate.is_relative()) {
 		candidate = baseWorkingDir / candidate;
@@ -189,9 +185,8 @@ void resolveSingleExplicitPath(const std::string& rawArg, const std::filesystem:
 }
 
 TargetResolution resolveTargetFiles(const config::Config& config, const PipelineOptions& options,
-                                    const std::filesystem::path& canonicalRoot,
-                                    const std::filesystem::path& baseWorkingDir, std::span<const std::string> repoFiles,
-                                    PipelineSummary& summary) {
+    const std::filesystem::path& canonicalRoot, const std::filesystem::path& baseWorkingDir,
+    std::span<const std::string> repoFiles, PipelineSummary& summary) {
 	TargetResolution resolved;
 	std::set<std::string, std::less<>> seenTargets;
 
@@ -214,8 +209,8 @@ TargetResolution resolveTargetFiles(const config::Config& config, const Pipeline
 	}
 
 	for (const std::string& rawArg : options.explicitPaths) {
-		resolveSingleExplicitPath(rawArg, canonicalRoot, baseWorkingDir, allowedRepoFiles, seenTargets, resolved.files,
-		                          summary);
+		resolveSingleExplicitPath(
+		    rawArg, canonicalRoot, baseWorkingDir, allowedRepoFiles, seenTargets, resolved.files, summary);
 	}
 
 	resolved.shouldPreload = resolved.files.size() > bulkPreloadThreshold;
@@ -234,12 +229,11 @@ struct FileExecutionContext {
 	int currentYear = 0;
 };
 
-util::Result<document::DocumentResult, std::string>
-evaluateDocumentPass(const FileExecutionContext& ctx, const std::string& relPath, const std::string& fileContent,
-                     const style::ResolvedStyle& resolvedStyle, const config::LicenseRule& license,
-                     const templating::Template& compiledTemplate, const util::PropertyMap& mergedProps,
-                     const git::FileHistory& history, const std::vector<std::string>& authors,
-                     const std::optional<std::string>& originalComment, git::YearMode yearMode) {
+util::Result<document::DocumentResult, std::string> evaluateDocumentPass(const FileExecutionContext& ctx,
+    const std::string& relPath, const std::string& fileContent, const style::ResolvedStyle& resolvedStyle,
+    const config::LicenseRule& license, const templating::Template& compiledTemplate,
+    const util::PropertyMap& mergedProps, const git::FileHistory& history, const std::vector<std::string>& authors,
+    const std::optional<std::string>& originalComment, git::YearMode yearMode) {
 	const git::YearRange years = git::resolveYears(history, ctx.currentYear, yearMode);
 
 	templating::BuiltinVars builtins;
@@ -261,15 +255,15 @@ evaluateDocumentPass(const FileExecutionContext& ctx, const std::string& relPath
 	const auto tplCtx = templating::TemplateContext::build(builtins, mergedProps);
 	auto rendered = compiledTemplate.render(tplCtx);
 	if (!rendered) {
-		return util::Result<document::DocumentResult, std::string>::err("template render error: " +
-		                                                                rendered.error().format());
+		return util::Result<document::DocumentResult, std::string>::err(
+		    "template render error: " + rendered.error().format());
 	}
 
 	return util::Result<document::DocumentResult, std::string>::ok(
 	    document::processDocument(document::ProcessRequest{.content = fileContent,
-		                                                   .resolvedStyle = resolvedStyle,
-		                                                   .renderedHeader = rendered.value(),
-		                                                   .replaces = license.replaces}));
+	        .resolvedStyle = resolvedStyle,
+	        .renderedHeader = rendered.value(),
+	        .replaces = license.replaces}));
 }
 
 FileStatus mapNonUpdatedStatus(document::DocumentStatus status) noexcept {
@@ -341,7 +335,7 @@ void processSingleFile(const FileExecutionContext& ctx, const std::string& relPa
 	    document::extractOriginalComment(contentRes.value(), resolvedStyle->accept);
 
 	auto docRes = evaluateDocumentPass(ctx, relPath, contentRes.value(), *resolvedStyle, license, compiledTemplate,
-	                                   mergedProps, history, authors, originalComment, git::YearMode::CheckOrClean);
+	    mergedProps, history, authors, originalComment, git::YearMode::CheckOrClean);
 	if (!docRes) {
 		recordReport(summary, relPath, FileStatus::Error, docRes.error());
 		return;
@@ -359,9 +353,8 @@ void processSingleFile(const FileExecutionContext& ctx, const std::string& relPa
 
 	std::string finalContent = std::move(docRes.value().content);
 	if (!history.hasLocalChanges && history.firstCommitYear.has_value()) {
-		auto writePass =
-		    evaluateDocumentPass(ctx, relPath, contentRes.value(), *resolvedStyle, license, compiledTemplate,
-			                     mergedProps, history, authors, originalComment, git::YearMode::ForceCurrentOnWrite);
+		auto writePass = evaluateDocumentPass(ctx, relPath, contentRes.value(), *resolvedStyle, license,
+		    compiledTemplate, mergedProps, history, authors, originalComment, git::YearMode::ForceCurrentOnWrite);
 		if (!writePass) {
 			recordReport(summary, relPath, FileStatus::Error, writePass.error());
 			return;
@@ -403,9 +396,7 @@ std::string_view skipReasonLabel(FileStatus status) noexcept {
 }
 
 util::Result<PipelineSummary, std::string> runPipeline(const config::Config& config,
-                                                       git::HistoryProvider& historyProvider,
-                                                       const PipelineOptions& options,
-                                                       std::span<const std::string> repoFiles) {
+    git::HistoryProvider& historyProvider, const PipelineOptions& options, std::span<const std::string> repoFiles) {
 	if (!options.allowShallow) {
 		auto shallowRes = historyProvider.isShallowRepository();
 		if (!shallowRes) {
@@ -428,8 +419,8 @@ util::Result<PipelineSummary, std::string> runPipeline(const config::Config& con
 	for (const config::LicenseRule& license : config.licenses) {
 		auto parsed = templating::Template::parse(license.text);
 		if (!parsed) {
-			return util::Result<PipelineSummary, std::string>::err("failed to parse template for license '" +
-			                                                       license.name + "': " + parsed.error().format());
+			return util::Result<PipelineSummary, std::string>::err(
+			    "failed to parse template for license '" + license.name + "': " + parsed.error().format());
 		}
 		compiledTemplates.push_back(std::move(parsed).value());
 	}

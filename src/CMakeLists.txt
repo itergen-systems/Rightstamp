@@ -13,7 +13,12 @@ add_library(rightstamp_lib STATIC
 )
 add_library(rightstamp::lib ALIAS rightstamp_lib)
 
-target_compile_definitions(rightstamp_lib PUBLIC RIGHTSTAMP_VERSION="${PROJECT_VERSION}")
+if(RIGHTSTAMP_VERSION_OVERRIDE STREQUAL "")
+	set(RIGHTSTAMP_EFFECTIVE_VERSION "${PROJECT_VERSION}")
+else()
+	set(RIGHTSTAMP_EFFECTIVE_VERSION "${RIGHTSTAMP_VERSION_OVERRIDE}")
+endif()
+target_compile_definitions(rightstamp_lib PUBLIC RIGHTSTAMP_VERSION="${RIGHTSTAMP_EFFECTIVE_VERSION}")
 target_link_libraries(rightstamp_lib
 	PUBLIC
 		rightstamp::cli
@@ -31,3 +36,7 @@ target_link_libraries(rightstamp
 		rightstamp::lib
 		rightstamp_warnings
 )
+
+if(RIGHTSTAMP_STATIC_STDLIB AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	target_link_options(rightstamp PRIVATE -static-libstdc++ -static-libgcc)
+endif()

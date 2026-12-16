@@ -189,9 +189,8 @@ open = "/*"
 		REQUIRE(diags.size() >= 10);
 
 		const auto hasDiag = [&](std::string_view section, std::string_view key) {
-			return std::any_of(diags.begin(), diags.end(), [&](const rightstamp::config::Diagnostic& d) {
-				return d.section == section && d.key == key;
-			});
+			return std::any_of(diags.begin(), diags.end(),
+			    [&](const rightstamp::config::Diagnostic& d) { return d.section == section && d.key == key; });
 		};
 
 		REQUIRE(hasDiag("root", "unknown_top"));

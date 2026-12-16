@@ -24,9 +24,8 @@ bool isBinaryContent(std::string_view content) {
 }
 
 bool isWhitespaceOnly(std::string_view content) {
-	return std::ranges::all_of(content, [](char ch) {
-		return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v';
-	});
+	return std::ranges::all_of(content,
+	    [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v'; });
 }
 
 std::string_view detectLineEnding(std::string_view content) {
@@ -135,10 +134,10 @@ bool looksLikeForeignLicense(std::string_view strippedText) {
 }
 
 std::string assembleDocument(bool hasBom, std::string_view preambleText, std::string_view formattedHeader,
-                             std::string_view bodyText, std::string_view lineEnding) {
+    std::string_view bodyText, std::string_view lineEnding) {
 	std::string out;
 	out.reserve((hasBom ? utf8Bom.size() : 0) + preambleText.size() + formattedHeader.size() + bodyText.size() +
-	            (lineEnding.size() * 4));
+	    (lineEnding.size() * 4));
 
 	if (hasBom) {
 		out.append(utf8Bom);
@@ -162,8 +161,8 @@ std::string assembleDocument(bool hasBom, std::string_view preambleText, std::st
 
 } // namespace
 
-std::optional<std::string> extractOriginalComment(std::string_view content,
-                                                  std::span<const style::CommentStyle> acceptedStyles) {
+std::optional<std::string> extractOriginalComment(
+    std::string_view content, std::span<const style::CommentStyle> acceptedStyles) {
 	if (isBinaryContent(content) || acceptedStyles.empty()) {
 		return std::nullopt;
 	}
@@ -206,9 +205,9 @@ DocumentResult processDocument(const ProcessRequest& request) {
 
 	const std::string_view lineEnding = detectLineEnding(content.substr(bomOffset));
 	const PreambleSpan preamble = scanPreamble(content, bomOffset);
-	const std::string_view preambleText =
-	    preamble.hasPreamble() ? content.substr(preamble.startOffset, preamble.endOffset - preamble.startOffset)
-		                       : std::string_view{};
+	const std::string_view preambleText = preamble.hasPreamble()
+	    ? content.substr(preamble.startOffset, preamble.endOffset - preamble.startOffset)
+	    : std::string_view{};
 
 	const std::size_t afterPreamble =
 	    preamble.hasPreamble() ? skipOneLineEnding(content, preamble.endOffset) : bomOffset;
@@ -234,8 +233,7 @@ DocumentResult processDocument(const ProcessRequest& request) {
 		}
 
 		// 2. Outdated / legacy header (matches `replaces` regex or year/style-normalised target)
-		const bool isLegacyOrOutdated =
-		    matchesAnyReplace(*extracted, request.replaces) ||
+		const bool isLegacyOrOutdated = matchesAnyReplace(*extracted, request.replaces) ||
 		    (normalizeForYearComparison(extracted->strippedText) == normalizeForYearComparison(request.renderedHeader));
 		if (isLegacyOrOutdated) {
 			std::string candidate =
