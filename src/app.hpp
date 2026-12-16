@@ -1,6 +1,8 @@
 #pragma once
 
+#include <filesystem>
 #include <iosfwd>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -17,5 +19,11 @@ enum class ExitCode : int {
 }
 
 [[nodiscard]] ExitCode run(std::span<const std::string_view> args, std::ostream& out, std::ostream& err);
+
+[[nodiscard]] ExitCode run(std::span<const std::string_view> args,
+						   const std::filesystem::path& workingDir,
+						   std::ostream& out,
+						   std::ostream& err,
+						   std::optional<int> currentYearOverride = std::nullopt);
 
 } // namespace rightstamp

@@ -4,6 +4,8 @@ add_subdirectory(templating)
 add_subdirectory(document)
 add_subdirectory(git)
 add_subdirectory(config)
+add_subdirectory(cli)
+add_subdirectory(engine)
 
 add_library(rightstamp_lib STATIC
 	app.cpp
@@ -14,12 +16,8 @@ add_library(rightstamp::lib ALIAS rightstamp_lib)
 target_compile_definitions(rightstamp_lib PUBLIC RIGHTSTAMP_VERSION="${PROJECT_VERSION}")
 target_link_libraries(rightstamp_lib
 	PUBLIC
-		rightstamp::config
-		rightstamp::document
-		rightstamp::git
-		rightstamp::style
-		rightstamp::templating
-		rightstamp::util
+		rightstamp::cli
+		rightstamp::engine
 	PRIVATE
 		rightstamp_warnings
 )

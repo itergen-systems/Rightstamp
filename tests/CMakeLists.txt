@@ -54,8 +54,23 @@ rightstamp_add_test_suite(rightstamp_git_tests
 		rightstamp::git
 )
 
+rightstamp_add_test_suite(rightstamp_cli_tests
+	SOURCES
+		cliParserTest.cpp
+	LIBS
+		rightstamp::cli
+)
+
+rightstamp_add_test_suite(rightstamp_engine_tests
+	SOURCES
+		pipelineTest.cpp
+	LIBS
+		rightstamp::engine
+)
+
 rightstamp_add_test_suite(rightstamp_app_tests
 	SOURCES
+		cliEndToEndTest.cpp
 		smokeTest.cpp
 	LIBS
 		rightstamp::lib

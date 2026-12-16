@@ -1,40 +1,188 @@
 #include "app.hpp"
 
+#include "cli/cliOptions.hpp"
+#include "cli/cliParser.hpp"
+#include "config/configDiscovery.hpp"
+#include "config/configLoader.hpp"
+#include "engine/pipeline.hpp"
+#include "git/gitCliHistoryProvider.hpp"
+
+#include <filesystem>
+#include <optional>
 #include <ostream>
+#include <string>
+#include <system_error>
+#include <vector>
 
 namespace rightstamp {
 
 namespace {
 
-void printUsage(std::ostream& out) {
-	out << "Usage: rightstamp [options]\n"
-		<< "\n"
-		<< "Options:\n"
-		<< "  -h, --help     Show this help message\n"
-		<< "  -V, --version  Show the Rightstamp version\n";
+bool anyExplicitPathIsDirectory(const std::filesystem::path& workingDir, const std::vector<std::string>& paths) {
+	for (const std::string& raw : paths) {
+		std::filesystem::path candidate{raw};
+		if (candidate.is_relative()) {
+			candidate = workingDir / candidate;
+		}
+		std::error_code ec;
+		if (std::filesystem::is_directory(candidate, ec) && !ec) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void printReports(const engine::PipelineSummary& summary,
+				  cli::Verbosity verbosity,
+				  std::ostream& out,
+				  std::ostream& err) {
+	for (const engine::FileReport& report : summary.reports) {
+		switch (report.status) {
+			case engine::FileStatus::Updated:
+				if (verbosity != cli::Verbosity::Quiet) {
+					out << "updated: " << report.repoRelativePath << '\n';
+				}
+				break;
+			case engine::FileStatus::NeedsUpdate:
+				if (verbosity != cli::Verbosity::Quiet) {
+					out << "needs update: " << report.repoRelativePath << '\n';
+				}
+				break;
+			case engine::FileStatus::Unchanged:
+				if (verbosity == cli::Verbosity::Verbose) {
+					out << "unchanged: " << report.repoRelativePath << '\n';
+				}
+				break;
+			case engine::FileStatus::SkippedExcluded:
+			case engine::FileStatus::SkippedUnmatched:
+			case engine::FileStatus::SkippedUnsupported:
+			case engine::FileStatus::SkippedBinary:
+			case engine::FileStatus::SkippedEmpty:
+			case engine::FileStatus::SkippedForeignLicense:
+			case engine::FileStatus::SkippedSymlink:
+				if (verbosity == cli::Verbosity::Verbose) {
+					out << "skipped (" << engine::skipReasonLabel(report.status) << "): " << report.repoRelativePath
+						<< '\n';
+				}
+				break;
+			case engine::FileStatus::Error:
+				err << "rightstamp: error (" << report.repoRelativePath << "): " << report.detail << '\n';
+				break;
+		}
+	}
+
+	if (verbosity == cli::Verbosity::Verbose) {
+		out << "summary: checked=" << summary.checked << " updated=" << summary.updated
+			<< " needs_update=" << summary.needsUpdate << " unchanged=" << summary.unchanged
+			<< " skipped=" << summary.skipped << " errors=" << summary.errors << '\n';
+	}
 }
 
 } // namespace
 
 ExitCode run(std::span<const std::string_view> args, std::ostream& out, std::ostream& err) {
-	if (args.empty()) {
-		printUsage(out);
-		return ExitCode::Ok;
+	std::error_code ec;
+	const std::filesystem::path cwd = std::filesystem::current_path(ec);
+	if (ec) {
+		err << "rightstamp: failed to determine current working directory: " << ec.message() << '\n';
+		return ExitCode::Error;
+	}
+	return run(args, cwd, out, err, std::nullopt);
+}
+
+ExitCode run(std::span<const std::string_view> args,
+			 const std::filesystem::path& workingDir,
+			 std::ostream& out,
+			 std::ostream& err,
+			 std::optional<int> currentYearOverride) {
+	auto parsed = cli::parseCliArgs(args);
+	if (!parsed) {
+		err << "rightstamp: " << parsed.error() << '\n';
+		return ExitCode::Error;
 	}
 
-	const std::string_view first = args.front();
-	if (first == "-V" || first == "--version") {
+	const cli::CliOptions& opts = parsed.value();
+	if (opts.command == cli::Command::Help) {
+		out << cli::usageText();
+		return ExitCode::Ok;
+	}
+	if (opts.command == cli::Command::Version) {
 		out << "rightstamp " << version() << '\n';
 		return ExitCode::Ok;
 	}
 
-	if (first == "-h" || first == "--help") {
-		printUsage(out);
+	// Clean no-op for `rightstamp fix --` / `rightstamp check --` with zero explicit paths
+	if (opts.hasPathSeparator && opts.paths.empty()) {
 		return ExitCode::Ok;
 	}
 
-	err << "rightstamp: unknown option '" << first << "'\n";
-	return ExitCode::Error;
+	auto discovered = config::discoverConfig(workingDir, opts.configPath);
+	if (!discovered) {
+		err << "rightstamp: " << discovered.error() << '\n';
+		return ExitCode::Error;
+	}
+
+	auto loaded = config::loadConfigFromFile(discovered.value().configPath);
+	if (!loaded) {
+		err << "rightstamp: invalid configuration in '" << discovered.value().configPath.string() << "':\n";
+		for (const config::Diagnostic& diag : loaded.error()) {
+			err << "  - " << diag.format() << '\n';
+		}
+		return ExitCode::Error;
+	}
+
+	const config::Config& cfg = loaded.value();
+	const std::filesystem::path& repoRoot = discovered.value().rootDir;
+
+	auto providerRes = git::GitCliHistoryProvider::create(repoRoot, cfg.git.followRenames);
+	if (!providerRes) {
+		err << "rightstamp: " << providerRes.error() << '\n';
+		return ExitCode::Error;
+	}
+	auto& provider = *providerRes.value();
+
+	// List repo files when running a full-repo scan or when directory expansion needs gitignore filtering.
+	std::vector<std::string> repoFiles;
+	const bool needsRepoFiles = opts.paths.empty() ||
+								(cfg.git.respectGitignore && anyExplicitPathIsDirectory(workingDir, opts.paths));
+	if (needsRepoFiles) {
+		auto filesRes = provider.listRepositoryFiles(cfg.git.respectGitignore);
+		if (!filesRes) {
+			err << "rightstamp: " << filesRes.error() << '\n';
+			return ExitCode::Error;
+		}
+		repoFiles = std::move(filesRes).value();
+	}
+
+	engine::PipelineOptions pipeOpts;
+	pipeOpts.repoRoot = repoRoot;
+	pipeOpts.workingDir = workingDir;
+	if (opts.command == cli::Command::Check) {
+		pipeOpts.mode = engine::RunMode::Check;
+	} else {
+		pipeOpts.mode = opts.dryRun ? engine::RunMode::FixDryRun : engine::RunMode::Fix;
+	}
+	pipeOpts.allowShallow = opts.allowShallow;
+	pipeOpts.hasExplicitSeparator = opts.hasPathSeparator;
+	pipeOpts.explicitPaths = opts.paths;
+	pipeOpts.currentYearOverride = currentYearOverride;
+
+	auto summaryRes = engine::runPipeline(cfg, provider, pipeOpts, repoFiles);
+	if (!summaryRes) {
+		err << "rightstamp: " << summaryRes.error() << '\n';
+		return ExitCode::Error;
+	}
+
+	const engine::PipelineSummary& summary = summaryRes.value();
+	printReports(summary, opts.verbosity, out, err);
+
+	if (summary.errors > 0) {
+		return ExitCode::Error;
+	}
+	if (summary.needsUpdate > 0) {
+		return ExitCode::ChangesNeeded;
+	}
+	return ExitCode::Ok;
 }
 
 } // namespace rightstamp
