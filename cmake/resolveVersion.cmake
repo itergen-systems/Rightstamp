@@ -92,7 +92,7 @@ function(rightstamp_resolve_version)
 		if(RIGHTSTAMP_GIT_EXECUTABLE)
 			execute_process(
 				COMMAND "${RIGHTSTAMP_GIT_EXECUTABLE}" -C "${ARG_SOURCE_DIR}"
-					describe --tags --long --abbrev=10 --match "v[0-9]*"
+					describe --tags --long --abbrev=10 --match "v[0-9]*.[0-9]*.[0-9]*"
 				OUTPUT_VARIABLE gitDescribe
 				OUTPUT_STRIP_TRAILING_WHITESPACE
 				ERROR_QUIET

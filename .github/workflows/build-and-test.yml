@@ -110,3 +110,8 @@ jobs:
           else
             "${bin_dir}/rightstamp" --version
           fi
+
+      - name: Smoke-test composite GitHub Action
+        uses: ./
+        with:
+          args: --version

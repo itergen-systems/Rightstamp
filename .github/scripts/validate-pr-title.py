@@ -131,7 +131,7 @@ def validate_grammar(title: str, body: str = "") -> list[str]:
 
 
 def is_shipped_source(path: str) -> bool:
-    return path.startswith("src/") and bool(CPP_EXT_PATTERN.search(path))
+    return path == "action.yml" or (path.startswith("src/") and bool(CPP_EXT_PATTERN.search(path)))
 
 
 def is_cpp_file(path: str) -> bool:
@@ -147,7 +147,7 @@ def is_allowed_for_type(commit_type: str, path: str) -> bool:
     if commit_type == "test":
         return path.startswith("tests/")
     if commit_type == "ci":
-        return path.startswith(".github/")
+        return path.startswith(".github/") or path == "action.yml"
     if commit_type == "build":
         return (
             base == "CMakeLists.txt"

@@ -1,0 +1,279 @@
+name: 'Rightstamp'
+description: 'Install Rightstamp and verify or update repository copyright headers'
+author: 'Itergen Systems Ltd.'
+
+branding:
+  icon: 'check-circle'
+  color: 'blue'
+
+inputs:
+  version:
+    description: "Rightstamp version to install (e.g. '0.1.0', 'v0.1.0', or 'latest'). Defaults to the action ref's version."
+    required: false
+    default: ''
+  args:
+    description: "Arguments passed to rightstamp (ignored when install-only is 'true')."
+    required: false
+    default: 'check'
+  working-directory:
+    description: 'Working directory in which to run rightstamp.'
+    required: false
+    default: '.'
+  install-only:
+    description: "When 'true', only install rightstamp onto PATH without running it."
+    required: false
+    default: 'false'
+  github-token:
+    description: 'GitHub token used when querying or downloading releases to avoid API rate limits.'
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  version:
+    description: 'Resolved Rightstamp SemVer version installed (e.g. 0.1.0).'
+    value: ${{ steps.install.outputs.version }}
+  binary-path:
+    description: 'Absolute path to the installed rightstamp executable.'
+    value: ${{ steps.install.outputs.binary-path }}
+  cache-hit:
+    description: "Whether the binary was restored from the runner tool-cache ('true' or 'false')."
+    value: ${{ steps.install.outputs.cache-hit }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install Rightstamp
+      id: install
+      shell: bash
+      env:
+        ACTION_REPO: 'itergen-systems/Rightstamp'
+        ACTION_REF: ${{ github.action_ref }}
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -eo pipefail
+
+        # 1. Map runner OS and CPU architecture to release asset target
+        case "${RUNNER_OS}:${RUNNER_ARCH}" in
+          Linux:X64)
+            target="linux-x86_64"
+            ext="tar.gz"
+            bin_name="rightstamp"
+            ;;
+          Linux:ARM64)
+            target="linux-aarch64"
+            ext="tar.gz"
+            bin_name="rightstamp"
+            ;;
+          macOS:ARM64)
+            target="macos-arm64"
+            ext="tar.gz"
+            bin_name="rightstamp"
+            ;;
+          macOS:X64)
+            target="macos-x86_64"
+            ext="tar.gz"
+            bin_name="rightstamp"
+            ;;
+          Windows:X64)
+            target="windows-x86_64"
+            ext="zip"
+            bin_name="rightstamp.exe"
+            ;;
+          Windows:ARM64)
+            target="windows-arm64"
+            ext="zip"
+            bin_name="rightstamp.exe"
+            ;;
+          *)
+            echo "::error::Unsupported runner platform '${RUNNER_OS}/${RUNNER_ARCH}' for Rightstamp."
+            exit 1
+            ;;
+        esac
+
+        # 2. Resolve target SemVer version
+        requested=$(printf '%s' "${INPUT_VERSION}" | tr -d '[:space:]')
+        if [ -z "${requested}" ]; then
+          if [[ "${ACTION_REF}" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?)$ ]]; then
+            requested="${BASH_REMATCH[1]}"
+          elif [[ "${ACTION_REF}" =~ ^v([0-9]+)$ ]]; then
+            requested="latest-v${BASH_REMATCH[1]}"
+          else
+            requested="latest"
+          fi
+        fi
+
+        if [[ "${requested}" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?)$ ]]; then
+          requested="${BASH_REMATCH[1]}"
+        fi
+
+        resolve_latest_tag() {
+          local major_prefix="$1"
+          local tag=""
+
+          if [ -z "${major_prefix}" ]; then
+            if command -v gh >/dev/null 2>&1 && [ -n "${GH_TOKEN}" ]; then
+              tag=$(gh api "repos/${ACTION_REPO}/releases/latest" --jq '.tag_name' 2>/dev/null || true)
+            fi
+            if [ -z "${tag}" ]; then
+              local effective_url
+              effective_url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${ACTION_REPO}/releases/latest" 2>/dev/null || true)
+              if [[ "${effective_url}" =~ /releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+                tag="${BASH_REMATCH[1]}"
+              fi
+            fi
+          else
+            local tag_regex="^v${major_prefix}\\.[0-9]+\\.[0-9]+$"
+            if command -v gh >/dev/null 2>&1 && [ -n "${GH_TOKEN}" ]; then
+              tag=$(gh api "repos/${ACTION_REPO}/releases?per_page=100" \
+                --jq "[.[] | select((.draft | not) and (.prerelease | not) and (.tag_name | test(\"${tag_regex}\")))][0].tag_name // empty" 2>/dev/null || true)
+            fi
+            if [ -z "${tag}" ]; then
+              local auth_args=()
+              if [ -n "${GH_TOKEN}" ]; then
+                auth_args=(-H "Authorization: Bearer ${GH_TOKEN}")
+              fi
+              tag=$(curl -fsSL "${auth_args[@]}" "https://api.github.com/repos/${ACTION_REPO}/releases?per_page=100" \
+                | grep -Eo "\"tag_name\"[[:space:]]*:[[:space:]]*\"v${major_prefix}\.[0-9]+\.[0-9]+\"" \
+                | head -n 1 \
+                | sed -E 's/.*"([^"]+)"$/\1/' || true)
+            fi
+          fi
+
+          printf '%s' "${tag#v}"
+        }
+
+        if [[ "${requested}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+          resolved_version="${requested}"
+        elif [ "${requested}" = "latest" ]; then
+          resolved_version=$(resolve_latest_tag "")
+        elif [[ "${requested}" =~ ^latest-v([0-9]+)$ ]]; then
+          resolved_version=$(resolve_latest_tag "${BASH_REMATCH[1]}")
+        else
+          echo "::error::Invalid Rightstamp version '${requested}'. Expected 'X.Y.Z', 'X.Y.Z-rc.N', or 'latest'."
+          exit 1
+        fi
+
+        if ! [[ "${resolved_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+          echo "::error::Failed to resolve a valid Rightstamp release version (requested: '${requested}')."
+          exit 1
+        fi
+
+        # 3. Check runner tool-cache or download + verify SHA-256
+        cache_root="${RUNNER_TOOL_CACHE:-${RUNNER_TEMP:-/tmp}/tool-cache}"
+        tool_dir="${cache_root}/rightstamp/${resolved_version}/${target}"
+        bin_path="${tool_dir}/${bin_name}"
+
+        if [ -f "${bin_path}" ]; then
+          cache_hit="true"
+          echo "Using cached Rightstamp ${resolved_version} (${target})"
+        else
+          cache_hit="false"
+          release_tag="v${resolved_version}"
+          archive_name="rightstamp-${resolved_version}-${target}.${ext}"
+          tmp_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/rightstamp-dl.XXXXXX")
+          trap 'rm -rf "${tmp_dir}"' EXIT
+
+          echo "Downloading Rightstamp ${resolved_version} (${target})..."
+          downloaded="false"
+          if command -v gh >/dev/null 2>&1 && [ -n "${GH_TOKEN}" ]; then
+            if gh release download "${release_tag}" \
+              --repo "${ACTION_REPO}" \
+              --dir "${tmp_dir}" \
+              --pattern "${archive_name}" \
+              --pattern "SHA256SUMS" 2>/dev/null; then
+              downloaded="true"
+            fi
+          fi
+
+          if [ "${downloaded}" != "true" ]; then
+            base_url="https://github.com/${ACTION_REPO}/releases/download/${release_tag}"
+            curl -fsSL --retry 3 -o "${tmp_dir}/${archive_name}" "${base_url}/${archive_name}"
+            curl -fsSL --retry 3 -o "${tmp_dir}/SHA256SUMS" "${base_url}/SHA256SUMS"
+          fi
+
+          expected_sha=$(awk -v f="${archive_name}" '$2 == f || $2 == "*"f { print $1; exit }' "${tmp_dir}/SHA256SUMS")
+          if [ -z "${expected_sha}" ]; then
+            echo "::error::Could not find checksum entry for '${archive_name}' in SHA256SUMS."
+            exit 1
+          fi
+
+          if command -v sha256sum >/dev/null 2>&1; then
+            actual_sha=$(sha256sum "${tmp_dir}/${archive_name}" | awk '{print $1}')
+          else
+            actual_sha=$(shasum -a 256 "${tmp_dir}/${archive_name}" | awk '{print $1}')
+          fi
+
+          if [ "${actual_sha}" != "${expected_sha}" ]; then
+            echo "::error::SHA-256 checksum mismatch for '${archive_name}' (expected ${expected_sha}, got ${actual_sha})."
+            exit 1
+          fi
+
+          mkdir -p "${tool_dir}"
+          if [ "${ext}" = "zip" ]; then
+            if command -v unzip >/dev/null 2>&1; then
+              unzip -q -o "${tmp_dir}/${archive_name}" -d "${tool_dir}"
+            else
+              ARCHIVE_FILE="${tmp_dir}/${archive_name}" DEST_DIR="${tool_dir}" powershell.exe -NoProfile -Command \
+                'Expand-Archive -LiteralPath $env:ARCHIVE_FILE -DestinationPath $env:DEST_DIR -Force'
+            fi
+          else
+            tar -xzf "${tmp_dir}/${archive_name}" -C "${tool_dir}"
+            chmod 0755 "${bin_path}"
+          fi
+
+          if [ ! -f "${bin_path}" ]; then
+            echo "::error::Extracted archive did not produce expected binary '${bin_path}'."
+            exit 1
+          fi
+        fi
+
+        if [ "${RUNNER_OS}" = "Windows" ] && command -v cygpath >/dev/null 2>&1; then
+          export_dir=$(cygpath -w "${tool_dir}")
+          export_bin=$(cygpath -w "${bin_path}")
+        else
+          export_dir="${tool_dir}"
+          export_bin="${bin_path}"
+        fi
+
+        echo "${export_dir}" >> "${GITHUB_PATH}"
+        {
+          echo "version=${resolved_version}"
+          echo "binary-path=${export_bin}"
+          echo "cache-hit=${cache_hit}"
+        } >> "${GITHUB_OUTPUT}"
+
+    - name: Run Rightstamp
+      if: inputs.install-only != 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        RIGHTSTAMP_BIN: ${{ steps.install.outputs.binary-path }}
+        INPUT_ARGS: ${{ inputs.args }}
+      run: |
+        set -eo pipefail
+
+        case " ${INPUT_ARGS} " in
+          *" --allow-shallow "*|*" --help "*|*" -h "*|*" --version "*|*" -V "*)
+            ;;
+          *)
+            if [ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" = "true" ]; then
+              echo "::warning title=Shallow git clone detected::Repository is a shallow clone (fetch-depth != 0). Pass 'fetch-depth: 0' to actions/checkout so Rightstamp can resolve accurate commit years and rename history (or pass '--allow-shallow')."
+            fi
+            ;;
+        esac
+
+        py_cmd=""
+        if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+          py_cmd="python3"
+        elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+          py_cmd="python"
+        fi
+
+        if [ -n "${py_cmd}" ]; then
+          "${py_cmd}" -c 'import os, shlex, subprocess; raise SystemExit(subprocess.call([os.environ["RIGHTSTAMP_BIN"], *shlex.split(os.environ.get("INPUT_ARGS", ""))]))'
+        else
+          set -f
+          # shellcheck disable=SC2086
+          "${RIGHTSTAMP_BIN}" ${INPUT_ARGS}
+        fi

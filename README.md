@@ -118,15 +118,24 @@ git config core.hooksPath .githooks
 
 ### CI Verification
 
-Always fetch full commit history (`fetch-depth: 0`) so first-commit years and rename chains resolve accurately:
+Always fetch full commit history (`fetch-depth: 0`) so first-commit years and rename chains resolve accurately. On GitHub Actions, use the built-in action (runs `rightstamp check` by default across Linux, macOS, and Windows runners, verifying `SHA256SUMS` and caching the binary):
 
 ```yaml
-- uses: actions/checkout@v4
+- uses: actions/checkout@v7
   with:
     fetch-depth: 0
 
 - name: Check copyright headers
-  run: rightstamp check
+  uses: itergen-systems/Rightstamp@v0
+```
+
+You can also pin an exact release version, pass custom CLI arguments, or install `rightstamp` onto `PATH` for later steps:
+
+```yaml
+- uses: itergen-systems/Rightstamp@v0
+  with:
+    version: '0.1.0'                  # optional; defaults to the action ref's version
+    args: 'check --config custom.toml' # or set install-only: 'true' to only add to PATH
 ```
 
 ### Migrating an Existing Repository

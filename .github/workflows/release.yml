@@ -333,6 +333,12 @@ jobs:
           cmake --build --preset ci
           ctest --preset ci --output-on-failure
 
+      - name: Smoke-test composite GitHub Action (macOS)
+        if: "!(github.event_name == 'workflow_dispatch' && inputs.skip_gates)"
+        uses: ./
+        with:
+          args: --version
+
       - name: Build, verify, and package macOS release binaries (x86_64 + arm64)
         shell: bash
         env:
@@ -465,12 +471,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GIT_LFS_SKIP_PUSH: '1'
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
           RELEASE_TAG: ${{ needs.plan.outputs.tag }}
           RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
           IS_PRERELEASE: ${{ needs.plan.outputs.prerelease }}
         run: |
           git tag "${RELEASE_TAG}" "${RELEASE_COMMIT}"
           git push origin "refs/tags/${RELEASE_TAG}"
+
+          if [ "${IS_PRERELEASE}" != "true" ]; then
+            major_tag="v${RELEASE_VERSION%%.*}"
+            git tag -f "${major_tag}" "${RELEASE_COMMIT}"
+            git push --force origin "refs/tags/${major_tag}"
+          fi
 
           prerelease_args=()
           if [ "${IS_PRERELEASE}" = "true" ]; then
