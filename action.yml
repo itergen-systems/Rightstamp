@@ -160,7 +160,16 @@ runs:
         fi
 
         # 3. Check runner tool-cache or download + verify SHA-256
-        cache_root="${RUNNER_TOOL_CACHE:-${RUNNER_TEMP:-/tmp}/tool-cache}"
+        raw_cache_root="${RUNNER_TOOL_CACHE:-${RUNNER_TEMP:-/tmp}/tool-cache}"
+        raw_tmp_root="${RUNNER_TEMP:-/tmp}"
+        if [ "${RUNNER_OS}" = "Windows" ] && command -v cygpath >/dev/null 2>&1; then
+          cache_root=$(cygpath -u "${raw_cache_root}")
+          tmp_root=$(cygpath -u "${raw_tmp_root}")
+        else
+          cache_root="${raw_cache_root}"
+          tmp_root="${raw_tmp_root}"
+        fi
+
         tool_dir="${cache_root}/rightstamp/${resolved_version}/${target}"
         bin_path="${tool_dir}/${bin_name}"
 
@@ -171,15 +180,19 @@ runs:
           cache_hit="false"
           release_tag="v${resolved_version}"
           archive_name="rightstamp-${resolved_version}-${target}.${ext}"
-          tmp_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/rightstamp-dl.XXXXXX")
+          tmp_dir=$(mktemp -d "${tmp_root}/rightstamp-dl.XXXXXX")
           trap 'rm -rf "${tmp_dir}"' EXIT
 
           echo "Downloading Rightstamp ${resolved_version} (${target})..."
           downloaded="false"
           if command -v gh >/dev/null 2>&1 && [ -n "${GH_TOKEN}" ]; then
+            dl_dir="${tmp_dir}"
+            if [ "${RUNNER_OS}" = "Windows" ] && command -v cygpath >/dev/null 2>&1; then
+              dl_dir=$(cygpath -w "${tmp_dir}")
+            fi
             if gh release download "${release_tag}" \
               --repo "${ACTION_REPO}" \
-              --dir "${tmp_dir}" \
+              --dir "${dl_dir}" \
               --pattern "${archive_name}" \
               --pattern "SHA256SUMS" 2>/dev/null; then
               downloaded="true"
@@ -192,17 +205,18 @@ runs:
             curl -fsSL --retry 3 -o "${tmp_dir}/SHA256SUMS" "${base_url}/SHA256SUMS"
           fi
 
-          expected_sha=$(awk -v f="${archive_name}" '$2 == f || $2 == "*"f { print $1; exit }' "${tmp_dir}/SHA256SUMS")
+          expected_sha=$(awk -v f="${archive_name}" '{ sub(/\r$/, "", $2); if ($2 == f || $2 == "*"f) { print $1; exit } }' "${tmp_dir}/SHA256SUMS")
           if [ -z "${expected_sha}" ]; then
             echo "::error::Could not find checksum entry for '${archive_name}' in SHA256SUMS."
             exit 1
           fi
 
           if command -v sha256sum >/dev/null 2>&1; then
-            actual_sha=$(sha256sum "${tmp_dir}/${archive_name}" | awk '{print $1}')
+            actual_sha=$(cd "${tmp_dir}" && sha256sum "${archive_name}" | awk '{print $1}')
           else
-            actual_sha=$(shasum -a 256 "${tmp_dir}/${archive_name}" | awk '{print $1}')
+            actual_sha=$(cd "${tmp_dir}" && shasum -a 256 "${archive_name}" | awk '{print $1}')
           fi
+          actual_sha="${actual_sha#\\}"
 
           if [ "${actual_sha}" != "${expected_sha}" ]; then
             echo "::error::SHA-256 checksum mismatch for '${archive_name}' (expected ${expected_sha}, got ${actual_sha})."
@@ -214,7 +228,13 @@ runs:
             if command -v unzip >/dev/null 2>&1; then
               unzip -q -o "${tmp_dir}/${archive_name}" -d "${tool_dir}"
             else
-              ARCHIVE_FILE="${tmp_dir}/${archive_name}" DEST_DIR="${tool_dir}" powershell.exe -NoProfile -Command \
+              win_archive="${tmp_dir}/${archive_name}"
+              win_dest="${tool_dir}"
+              if command -v cygpath >/dev/null 2>&1; then
+                win_archive=$(cygpath -w "${win_archive}")
+                win_dest=$(cygpath -w "${win_dest}")
+              fi
+              ARCHIVE_FILE="${win_archive}" DEST_DIR="${win_dest}" powershell.exe -NoProfile -Command \
                 'Expand-Archive -LiteralPath $env:ARCHIVE_FILE -DestinationPath $env:DEST_DIR -Force'
             fi
           else
