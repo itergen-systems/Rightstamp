@@ -69,12 +69,8 @@ jobs:
 
   build-release:
     name: Build (${{ matrix.target }})
-    needs: [plan, lint, test]
-    if: >-
-      !cancelled()
-      && needs.plan.outputs.should_release == 'true'
-      && (needs.lint.result == 'success' || needs.lint.result == 'skipped')
-      && (needs.test.result == 'success' || needs.test.result == 'skipped')
+    needs: [plan]
+    if: needs.plan.outputs.should_release == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -98,13 +94,13 @@ jobs:
               -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc
               -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++
           - target: macos-arm64
-            os: macos-latest
+            os: macos-15-intel
             preset: release
             vcpkg_triplet: arm64-osx
             archive_ext: tar.gz
             cmake_args: -DCMAKE_OSX_ARCHITECTURES=arm64
           - target: macos-x86_64
-            os: macos-latest
+            os: macos-15-intel
             preset: release
             vcpkg_triplet: x64-osx
             archive_ext: tar.gz
@@ -148,7 +144,16 @@ jobs:
 
       - name: Install build tools (macOS)
         if: runner.os == 'macOS'
-        run: brew install ninja pkg-config
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          pkgs=()
+          command -v ninja >/dev/null 2>&1 || pkgs+=(ninja)
+          command -v pkg-config >/dev/null 2>&1 || pkgs+=(pkg-config)
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            brew install "${pkgs[@]}"
+          fi
 
       - name: Resolve VCPKG_ROOT
         shell: bash
@@ -156,16 +161,26 @@ jobs:
           if [ -z "${VCPKG_ROOT:-}" ] && [ -n "${VCPKG_INSTALLATION_ROOT:-}" ]; then
             echo "VCPKG_ROOT=${VCPKG_INSTALLATION_ROOT}" >> "$GITHUB_ENV"
           fi
-          echo "VCPKG_BINARY_SOURCES=clear;files,${RUNNER_TEMP}/vcpkg-cache,readwrite" >> "$GITHUB_ENV"
-          mkdir -p "${RUNNER_TEMP}/vcpkg-cache"
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            cache_dir=$(cygpath -m "${RUNNER_TEMP}/vcpkg-cache")
+            triplets_dir=$(cygpath -m "${GITHUB_WORKSPACE}/cmake/vcpkgTriplets")
+          else
+            cache_dir="${RUNNER_TEMP}/vcpkg-cache"
+            triplets_dir="${GITHUB_WORKSPACE}/cmake/vcpkgTriplets"
+          fi
+          mkdir -p "${cache_dir}"
+          echo "VCPKG_BINARY_SOURCES=clear;files,${cache_dir},readwrite" >> "$GITHUB_ENV"
+          echo "VCPKG_OVERLAY_TRIPLETS=${triplets_dir}" >> "$GITHUB_ENV"
+          echo "RUNNER_IMAGE_VERSION=${ImageVersion:-default}" >> "$GITHUB_ENV"
 
       - name: Cache vcpkg binary archives
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/vcpkg-cache
-          key: vcpkg-${{ runner.os }}-${{ matrix.vcpkg_triplet }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-${{ runner.os }}-${{ env.RUNNER_IMAGE_VERSION }}-${{ matrix.vcpkg_triplet }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkgTriplets/**') }}
           restore-keys: |
-            vcpkg-${{ runner.os }}-${{ matrix.vcpkg_triplet }}-
+            vcpkg-${{ runner.os }}-${{ env.RUNNER_IMAGE_VERSION }}-${{ matrix.vcpkg_triplet }}-
+            vcpkg-${{ runner.os }}-${{ env.RUNNER_IMAGE_VERSION }}-
             vcpkg-${{ runner.os }}-
 
       - name: Configure static release binary
@@ -232,12 +247,17 @@ jobs:
               ;;
             macos-arm64)
               [ "$(lipo -archs "${bin_dir}/rightstamp")" = "arm64" ]
-              actual=$("${bin_dir}/rightstamp" --version)
-              [ "${actual}" = "${expected}" ] || { echo "error: expected '${expected}', got '${actual}'" >&2; exit 1; }
+              if [ "$(uname -m)" = "arm64" ]; then
+                actual=$("${bin_dir}/rightstamp" --version)
+                [ "${actual}" = "${expected}" ] || { echo "error: expected '${expected}', got '${actual}'" >&2; exit 1; }
+              fi
               ;;
             macos-x86_64)
               [ "$(lipo -archs "${bin_dir}/rightstamp")" = "x86_64" ]
-              if arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
+              if [ "$(uname -m)" = "x86_64" ]; then
+                actual=$("${bin_dir}/rightstamp" --version)
+                [ "${actual}" = "${expected}" ] || { echo "error: expected '${expected}', got '${actual}'" >&2; exit 1; }
+              elif arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
                 actual=$(arch -x86_64 "${bin_dir}/rightstamp" --version)
                 [ "${actual}" = "${expected}" ] || { echo "error: expected '${expected}', got '${actual}'" >&2; exit 1; }
               fi
@@ -297,7 +317,13 @@ jobs:
 
   publish:
     name: Tag & Publish GitHub Release
-    needs: [plan, build-release]
+    needs: [plan, lint, test, build-release]
+    if: >-
+      !cancelled()
+      && needs.plan.outputs.should_release == 'true'
+      && needs.build-release.result == 'success'
+      && (needs.lint.result == 'success' || needs.lint.result == 'skipped')
+      && (needs.test.result == 'success' || needs.test.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -50,15 +50,20 @@ jobs:
           if [ -z "${VCPKG_ROOT:-}" ] && [ -n "${VCPKG_INSTALLATION_ROOT:-}" ]; then
             echo "VCPKG_ROOT=${VCPKG_INSTALLATION_ROOT}" >> "$GITHUB_ENV"
           fi
-          echo "VCPKG_BINARY_SOURCES=clear;files,${RUNNER_TEMP}/vcpkg-cache,readwrite" >> "$GITHUB_ENV"
-          mkdir -p "${RUNNER_TEMP}/vcpkg-cache"
+          cache_dir="${RUNNER_TEMP}/vcpkg-cache"
+          triplets_dir="${GITHUB_WORKSPACE}/cmake/vcpkgTriplets"
+          mkdir -p "${cache_dir}"
+          echo "VCPKG_BINARY_SOURCES=clear;files,${cache_dir},readwrite" >> "$GITHUB_ENV"
+          echo "VCPKG_OVERLAY_TRIPLETS=${triplets_dir}" >> "$GITHUB_ENV"
+          echo "RUNNER_IMAGE_VERSION=${ImageVersion:-default}" >> "$GITHUB_ENV"
 
       - name: Cache vcpkg binary archives
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/vcpkg-cache
-          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-${{ runner.os }}-${{ env.RUNNER_IMAGE_VERSION }}-${{ hashFiles('vcpkg.json', 'cmake/vcpkgTriplets/**') }}
           restore-keys: |
+            vcpkg-${{ runner.os }}-${{ env.RUNNER_IMAGE_VERSION }}-
             vcpkg-${{ runner.os }}-
 
       - name: Configure (CI preset with Clang)
