@@ -103,6 +103,10 @@ coverage*.xml
 *.zip
 *.rar
 
+# Python (CI helper scripts)
+__pycache__/
+*.py[cod]
+
 # Local databases
 *.sqlite
 *.db

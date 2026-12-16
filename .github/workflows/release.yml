@@ -59,14 +59,12 @@ jobs:
 
   lint:
     name: Quality gate (Lint)
-    needs: [plan]
-    if: needs.plan.outputs.should_release == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.skip_gates)
+    if: "!(github.event_name == 'workflow_dispatch' && inputs.skip_gates)"
     uses: ./.github/workflows/lint.yml
 
   test:
     name: Quality gate (Build & Test)
-    needs: [plan]
-    if: needs.plan.outputs.should_release == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.skip_gates)
+    if: "!(github.event_name == 'workflow_dispatch' && inputs.skip_gates)"
     uses: ./.github/workflows/build-and-test.yml
 
   build-release:
@@ -131,6 +129,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.commit }}
+          lfs: true
 
       - name: Configure MSVC environment (Windows)
         if: runner.os == 'Windows'
@@ -310,6 +309,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.commit }}
+          lfs: true
           fetch-depth: 0
           fetch-tags: true
 
@@ -362,6 +362,7 @@ jobs:
       - name: Push tag and create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GIT_LFS_SKIP_PUSH: '1'
           RELEASE_TAG: ${{ needs.plan.outputs.tag }}
           RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
           IS_PRERELEASE: ${{ needs.plan.outputs.prerelease }}
