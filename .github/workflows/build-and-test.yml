@@ -4,6 +4,12 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      include_macos:
+        description: 'Include macOS in the Build & Test matrix'
+        required: false
+        type: boolean
+        default: true
 
 concurrency:
   group: build-and-test-${{ github.workflow }}-${{ github.ref }}
@@ -16,13 +22,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            release_preset: release
-          - os: macos-15-intel
-            release_preset: release
-          - os: windows-latest
-            release_preset: release-windows
+        os: ${{ fromJSON(inputs.include_macos == false && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-15-intel", "windows-latest"]') }}
+    env:
+      RELEASE_PRESET: ${{ matrix.os == 'windows-latest' && 'release-windows' || 'release' }}
 
     steps:
       - name: Checkout repository
@@ -89,15 +91,15 @@ jobs:
         run: ctest --preset ci --output-on-failure
 
       - name: Configure static release binary
-        run: cmake --preset ${{ matrix.release_preset }}
+        run: cmake --preset ${{ env.RELEASE_PRESET }}
 
       - name: Build static release binary
-        run: cmake --build --preset ${{ matrix.release_preset }}
+        run: cmake --build --preset ${{ env.RELEASE_PRESET }}
 
       - name: Verify standalone release binary
         shell: bash
         run: |
-          bin_dir="build/${{ matrix.release_preset }}/bin"
+          bin_dir="build/${RELEASE_PRESET}/bin"
           if [ "${RUNNER_OS}" = "Windows" ]; then
             if ls "${bin_dir}"/*.dll >/dev/null 2>&1; then
               echo "error: unexpected sidecar DLLs found in static release output" >&2

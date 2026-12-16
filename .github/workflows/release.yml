@@ -59,13 +59,17 @@ jobs:
 
   lint:
     name: Quality gate (Lint)
+    needs: [plan]
     if: "!(github.event_name == 'workflow_dispatch' && inputs.skip_gates)"
     uses: ./.github/workflows/lint.yml
 
   test:
     name: Quality gate (Build & Test)
+    needs: [plan]
     if: "!(github.event_name == 'workflow_dispatch' && inputs.skip_gates)"
     uses: ./.github/workflows/build-and-test.yml
+    with:
+      include_macos: ${{ needs.plan.outputs.should_release != 'true' }}
 
   build-release:
     name: Build (${{ matrix.target }})
@@ -93,18 +97,6 @@ jobs:
               -DCMAKE_SYSTEM_PROCESSOR=aarch64
               -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc
               -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++
-          - target: macos-arm64
-            os: macos-15-intel
-            preset: release
-            vcpkg_triplet: arm64-osx
-            archive_ext: tar.gz
-            cmake_args: -DCMAKE_OSX_ARCHITECTURES=arm64
-          - target: macos-x86_64
-            os: macos-15-intel
-            preset: release
-            vcpkg_triplet: x64-osx
-            archive_ext: tar.gz
-            cmake_args: -DCMAKE_OSX_ARCHITECTURES=x86_64
           - target: windows-x86_64
             os: windows-latest
             preset: release-windows
@@ -141,19 +133,6 @@ jobs:
             pkgs+=(g++-aarch64-linux-gnu qemu-user)
           fi
           sudo apt-get update && sudo apt-get install -y "${pkgs[@]}"
-
-      - name: Install build tools (macOS)
-        if: runner.os == 'macOS'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
-        run: |
-          pkgs=()
-          command -v ninja >/dev/null 2>&1 || pkgs+=(ninja)
-          command -v pkg-config >/dev/null 2>&1 || pkgs+=(pkg-config)
-          if [ "${#pkgs[@]}" -gt 0 ]; then
-            brew install "${pkgs[@]}"
-          fi
 
       - name: Resolve VCPKG_ROOT
         shell: bash
@@ -245,23 +224,6 @@ jobs:
               actual=$(qemu-aarch64 -L /usr/aarch64-linux-gnu "${bin_dir}/rightstamp" --version)
               [ "${actual}" = "${expected}" ] || { echo "error: expected '${expected}', got '${actual}'" >&2; exit 1; }
               ;;
-            macos-arm64)
-              [ "$(lipo -archs "${bin_dir}/rightstamp")" = "arm64" ]
-              if [ "$(uname -m)" = "arm64" ]; then
-                actual=$("${bin_dir}/rightstamp" --version)
-                [ "${actual}" = "${expected}" ] || { echo "error: expected '${expected}', got '${actual}'" >&2; exit 1; }
-              fi
-              ;;
-            macos-x86_64)
-              [ "$(lipo -archs "${bin_dir}/rightstamp")" = "x86_64" ]
-              if [ "$(uname -m)" = "x86_64" ]; then
-                actual=$("${bin_dir}/rightstamp" --version)
-                [ "${actual}" = "${expected}" ] || { echo "error: expected '${expected}', got '${actual}'" >&2; exit 1; }
-              elif arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
-                actual=$(arch -x86_64 "${bin_dir}/rightstamp" --version)
-                [ "${actual}" = "${expected}" ] || { echo "error: expected '${expected}', got '${actual}'" >&2; exit 1; }
-              fi
-              ;;
             *)
               echo "error: unknown target '${TARGET}'" >&2
               exit 1
@@ -315,13 +277,128 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  build-macos:
+    name: Build & Test (macOS x86_64 + arm64)
+    needs: [plan]
+    if: needs.plan.outputs.should_release == 'true'
+    runs-on: macos-15-intel
+
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+          lfs: true
+
+      - name: Install build tools (macOS)
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          pkgs=()
+          command -v ninja >/dev/null 2>&1 || pkgs+=(ninja)
+          command -v pkg-config >/dev/null 2>&1 || pkgs+=(pkg-config)
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            brew install "${pkgs[@]}"
+          fi
+
+      - name: Resolve VCPKG_ROOT
+        shell: bash
+        run: |
+          if [ -z "${VCPKG_ROOT:-}" ] && [ -n "${VCPKG_INSTALLATION_ROOT:-}" ]; then
+            echo "VCPKG_ROOT=${VCPKG_INSTALLATION_ROOT}" >> "$GITHUB_ENV"
+          fi
+          cache_dir="${RUNNER_TEMP}/vcpkg-cache"
+          triplets_dir="${GITHUB_WORKSPACE}/cmake/vcpkgTriplets"
+          mkdir -p "${cache_dir}"
+          echo "VCPKG_BINARY_SOURCES=clear;files,${cache_dir},readwrite" >> "$GITHUB_ENV"
+          echo "VCPKG_OVERLAY_TRIPLETS=${triplets_dir}" >> "$GITHUB_ENV"
+          echo "RUNNER_IMAGE_VERSION=${ImageVersion:-default}" >> "$GITHUB_ENV"
+
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-macOS-${{ env.RUNNER_IMAGE_VERSION }}-universal-${{ hashFiles('vcpkg.json', 'cmake/vcpkgTriplets/**') }}
+          restore-keys: |
+            vcpkg-macOS-${{ env.RUNNER_IMAGE_VERSION }}-universal-
+            vcpkg-macOS-${{ env.RUNNER_IMAGE_VERSION }}-
+            vcpkg-macOS-
+
+      - name: Run macOS CI build and test suite
+        if: "!(github.event_name == 'workflow_dispatch' && inputs.skip_gates)"
+        run: |
+          cmake --preset ci
+          cmake --build --preset ci
+          ctest --preset ci --output-on-failure
+
+      - name: Build, verify, and package macOS release binaries (x86_64 + arm64)
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          dist_dir="${RUNNER_TEMP}/dist"
+          mkdir -p "${dist_dir}"
+          expected="rightstamp ${RELEASE_VERSION}"
+
+          for entry in "macos-x86_64:x64-osx:x86_64" "macos-arm64:arm64-osx:arm64"; do
+            IFS=':' read -r target triplet osx_arch <<< "${entry}"
+            build_dir="build/release-${target}"
+            bin_path="${build_dir}/bin/rightstamp"
+
+            cmake --preset release \
+              -B "${build_dir}" \
+              -DVCPKG_TARGET_TRIPLET="${triplet}" \
+              -DCMAKE_OSX_ARCHITECTURES="${osx_arch}" \
+              -DRIGHTSTAMP_VERSION_OVERRIDE="${RELEASE_VERSION}"
+            cmake --build "${build_dir}"
+
+            actual_arch=$(lipo -archs "${bin_path}")
+            [ "${actual_arch}" = "${osx_arch}" ] || {
+              echo "error: expected Mach-O arch '${osx_arch}', got '${actual_arch}'" >&2
+              exit 1
+            }
+
+            if [ "$(uname -m)" = "${osx_arch}" ]; then
+              actual=$("${bin_path}" --version)
+              [ "${actual}" = "${expected}" ] || {
+                echo "error: expected '${expected}', got '${actual}'" >&2
+                exit 1
+              }
+            fi
+
+            stage_dir="${RUNNER_TEMP}/stage-${target}"
+            rm -rf "${stage_dir}"
+            mkdir -p "${stage_dir}"
+            install -m 0755 "${bin_path}" "${stage_dir}/rightstamp"
+            files=("rightstamp")
+            for doc in README.md LICENSE; do
+              if [ -f "${doc}" ]; then
+                cp "${doc}" "${stage_dir}/${doc}"
+                files+=("${doc}")
+              fi
+            done
+
+            tar -C "${stage_dir}" -czf "${dist_dir}/rightstamp-${RELEASE_VERSION}-${target}.tar.gz" "${files[@]}"
+          done
+
+      - name: Upload macOS release archive artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-asset-macos
+          path: ${{ runner.temp }}/dist/rightstamp-${{ needs.plan.outputs.version }}-macos-*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
   publish:
     name: Tag & Publish GitHub Release
-    needs: [plan, lint, test, build-release]
+    needs: [plan, lint, test, build-release, build-macos]
     if: >-
       !cancelled()
       && needs.plan.outputs.should_release == 'true'
       && needs.build-release.result == 'success'
+      && needs.build-macos.result == 'success'
       && (needs.lint.result == 'success' || needs.lint.result == 'skipped')
       && (needs.test.result == 'success' || needs.test.result == 'skipped')
     runs-on: ubuntu-latest
@@ -335,7 +412,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.commit }}
-          lfs: true
           fetch-depth: 0
           fetch-tags: true
 
