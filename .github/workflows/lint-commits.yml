@@ -1,0 +1,40 @@
+name: Lint Commit Message
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Validate PR title
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate PR title and description grammar
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 .github/scripts/validate-pr-title.py grammar
+
+      - name: Install clang-format (style PRs only)
+        if: startsWith(github.event.pull_request.title, 'style')
+        run: sudo apt-get update && sudo apt-get install -y clang-format
+
+      - name: Validate label implications against diff
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: origin/${{ github.base_ref }}
+        run: python3 .github/scripts/validate-pr-title.py implications

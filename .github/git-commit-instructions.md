@@ -4,8 +4,8 @@
 there only when `.vscode/settings.json` sets `github.copilot.chat.commitMessageGeneration.instructions` to it, and this
 repository has no such settings file.
 
-Messages follow [Conventional Commits](https://www.conventionalcommits.org/) with the narrower rules below. No hook or
-CI check validates them in this repository, so they hold only as long as they are followed.
+Messages follow [Conventional Commits](https://www.conventionalcommits.org/) with the narrower rules below. Pull request
+titles and diff implications against `main` are validated by [lint-commits.yml](workflows/lint-commits.yml).
 
 ## Format
 
