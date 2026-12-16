@@ -1,9 +1,8 @@
 #include "app.hpp"
 #include "git/processRunner.hpp"
 
-#include <catch2/catch_test_macros.hpp>
-
 #include <array>
+#include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -53,8 +52,7 @@ struct TempGitRepo {
 		return ss.str();
 	}
 
-	void runGitOk(std::vector<std::string> gitArgs,
-				  std::vector<std::pair<std::string, std::string>> env = {}) const {
+	void runGitOk(std::vector<std::string> gitArgs, std::vector<std::pair<std::string, std::string>> env = {}) const {
 		std::vector<std::string> fullArgs;
 		fullArgs.emplace_back("git");
 		for (std::string& a : gitArgs) {
@@ -71,17 +69,17 @@ struct TempGitRepo {
 
 	void commitAt(std::string_view message, std::string_view isoDate) const {
 		runGitOk({"commit", "--no-gpg-sign", "-m", std::string{message}},
-				 {
-					 {"GIT_AUTHOR_DATE", std::string{isoDate}},
-					 {"GIT_COMMITTER_DATE", std::string{isoDate}},
-				 });
+		         {
+		             {"GIT_AUTHOR_DATE", std::string{isoDate}},
+		             {"GIT_COMMITTER_DATE", std::string{isoDate}},
+		         });
 	}
 };
 
 } // namespace
 
 TEST_CASE("CLI end-to-end pre-commit fix, originalComment year preservation, renames, multi-scope, and CI stability",
-		  "[app][e2e]") {
+          "[app][e2e]") {
 	const TempGitRepo repo{"full_workflow"};
 
 	repo.writeFile("rightstamp.toml", R"toml(
@@ -127,35 +125,32 @@ accept = ["slashstar", "javadoc", "doubleslash"]
 
 	// 2022: commit a PHP file carrying a pre-git 2018 JetBrains header, a plain git-history file,
 	// and a third-party MIT file.
-	repo.writeFile("src/Legacy.php",
-				   "<?php\n"
-				   "/**\n"
-				   " * === AcmeCore (Legacy.php) ===\n"
-				   " *\n"
-				   " * NOTICE OF LICENCE AND COPYRIGHT\n"
-				   " * Copyright (c) 2018-2022 Acme Technologies Ltd.\n"
-				   " * Old JetBrains notice (Est. 1998).\n"
-				   " */\n"
-				   "\n"
-				   "namespace App;\n"
-				   "function alpha() { return 1; }\n"
-				   "function beta() { return 2; }\n"
-				   "function gamma() { return 3; }\n"
-				   "function delta() { return 4; }\n");
-	repo.writeFile("src/HistoryOnly.cpp",
-				   "namespace app {\n"
-				   "int a() { return 1; }\n"
-				   "int b() { return 2; }\n"
-				   "int c() { return 3; }\n"
-				   "int d() { return 4; }\n"
-				   "}\n");
-	repo.writeFile("src/ThirdParty.cpp",
-				   "/*\n"
-				   " * Copyright (c) 2019 External Author.\n"
-				   " * Permission is hereby granted, free of charge...\n"
-				   " */\n"
-				   "\n"
-				   "int ext() { return 0; }\n");
+	repo.writeFile("src/Legacy.php", "<?php\n"
+	                                 "/**\n"
+	                                 " * === AcmeCore (Legacy.php) ===\n"
+	                                 " *\n"
+	                                 " * NOTICE OF LICENCE AND COPYRIGHT\n"
+	                                 " * Copyright (c) 2018-2022 Acme Technologies Ltd.\n"
+	                                 " * Old JetBrains notice (Est. 1998).\n"
+	                                 " */\n"
+	                                 "\n"
+	                                 "namespace App;\n"
+	                                 "function alpha() { return 1; }\n"
+	                                 "function beta() { return 2; }\n"
+	                                 "function gamma() { return 3; }\n"
+	                                 "function delta() { return 4; }\n");
+	repo.writeFile("src/HistoryOnly.cpp", "namespace app {\n"
+	                                      "int a() { return 1; }\n"
+	                                      "int b() { return 2; }\n"
+	                                      "int c() { return 3; }\n"
+	                                      "int d() { return 4; }\n"
+	                                      "}\n");
+	repo.writeFile("src/ThirdParty.cpp", "/*\n"
+	                                     " * Copyright (c) 2019 External Author.\n"
+	                                     " * Permission is hereby granted, free of charge...\n"
+	                                     " */\n"
+	                                     "\n"
+	                                     "int ext() { return 0; }\n");
 	repo.writeFile("vendor/skip.cpp", "int skipped() { return 0; }\n");
 	repo.writeFile("data.json", "{\"ok\": true}\n");
 	repo.runGitOk({"add", "."});
@@ -194,8 +189,8 @@ accept = ["slashstar", "javadoc", "doubleslash"]
 	{
 		std::ostringstream out;
 		std::ostringstream err;
-		const std::array<std::string_view, 5> args{
-			"fix", "--", "src/Modern.php", "src/RenamedHistory.cpp", "modules/oss/util.cpp"};
+		const std::array<std::string_view, 5> args{"fix", "--", "src/Modern.php", "src/RenamedHistory.cpp",
+		                                           "modules/oss/util.cpp"};
 		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
 		REQUIRE(out.str().find("updated: src/Modern.php") != std::string::npos);
 		REQUIRE(out.str().find("updated: src/RenamedHistory.cpp") != std::string::npos);
@@ -250,8 +245,8 @@ accept = ["slashstar", "javadoc", "doubleslash"]
 	}
 
 	// 6. Shallow clone fails without --allow-shallow and bypasses with --allow-shallow
-	const auto headOid = rightstamp::git::runProcess(
-		rightstamp::git::ProcessRequest{{"git", "rev-parse", "HEAD"}, repo.path, {}});
+	const auto headOid =
+	    rightstamp::git::runProcess(rightstamp::git::ProcessRequest{{"git", "rev-parse", "HEAD"}, repo.path, {}});
 	REQUIRE(headOid.hasValue());
 	repo.writeFile(".git/shallow", headOid.value().stdoutData);
 

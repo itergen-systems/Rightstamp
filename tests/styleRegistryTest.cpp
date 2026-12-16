@@ -1,8 +1,8 @@
-#include "style/commentStyle.hpp"
 #include "style/styleRegistry.hpp"
 
-#include <catch2/catch_test_macros.hpp>
+#include "style/commentStyle.hpp"
 
+#include <catch2/catch_test_macros.hpp>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,19 +15,18 @@ TEST_CASE("CommentStyle formats block and line styles without trailing spaces on
 	SECTION("slashstar always renders multi-line, even for single-line text") {
 		const CommentStyle slashstar{"slashstar", "/*", " * ", " */"};
 		REQUIRE(slashstar.format("Copyright (c) 2026 Itergen Systems Ltd.") ==
-				"/*\n"
-				" * Copyright (c) 2026 Itergen Systems Ltd.\n"
-				" */");
+		        "/*\n"
+		        " * Copyright (c) 2026 Itergen Systems Ltd.\n"
+		        " */");
 	}
 
 	SECTION("slashstar omits trailing spaces on internal blank lines and trims trailing newlines") {
 		const CommentStyle slashstar{"slashstar", "/*", " * ", " */"};
-		REQUIRE(slashstar.format("Line 1\n\nLine 2\n\n") ==
-				"/*\n"
-				" * Line 1\n"
-				" *\n"
-				" * Line 2\n"
-				" */");
+		REQUIRE(slashstar.format("Line 1\n\nLine 2\n\n") == "/*\n"
+		                                                    " * Line 1\n"
+		                                                    " *\n"
+		                                                    " * Line 2\n"
+		                                                    " */");
 	}
 
 	SECTION("doubleslash formats line comments and respects CRLF") {
@@ -37,28 +36,26 @@ TEST_CASE("CommentStyle formats block and line styles without trailing spaces on
 
 	SECTION("html block comment omits indentation on blank lines") {
 		const CommentStyle html{"html", "<!--", "  ", "-->"};
-		REQUIRE(html.format("Line 1\n\nLine 2") ==
-				"<!--\n"
-				"  Line 1\n"
-				"\n"
-				"  Line 2\n"
-				"-->");
+		REQUIRE(html.format("Line 1\n\nLine 2") == "<!--\n"
+		                                           "  Line 1\n"
+		                                           "\n"
+		                                           "  Line 2\n"
+		                                           "-->");
 	}
 }
 
 TEST_CASE("extractLeadingComment handles block openers, JetBrains banners, and line blocks", "[style]") {
 	const std::vector<CommentStyle> cFamily{
-		CommentStyle{"slashstar", "/*", " * ", " */"},
-		CommentStyle{"javadoc", "/**", " * ", " */"},
-		CommentStyle{"doubleslash", "", "// ", ""},
+	    CommentStyle{"slashstar", "/*", " * ", " */"},
+	    CommentStyle{"javadoc", "/**", " * ", " */"},
+	    CommentStyle{"doubleslash", "", "// ", ""},
 	};
 
 	SECTION("distinguishes javadoc (/**) before slashstar (/*)") {
-		constexpr std::string_view text =
-			"/**\n"
-			" * Copyright (c) 2024 Acme.\n"
-			" */\n"
-			"int x = 0;\n";
+		constexpr std::string_view text = "/**\n"
+		                                  " * Copyright (c) 2024 Acme.\n"
+		                                  " */\n"
+		                                  "int x = 0;\n";
 		const auto extracted = extractLeadingComment(text, 0, cFamily);
 		REQUIRE(extracted.has_value());
 		REQUIRE(extracted->styleName == "javadoc");
@@ -66,12 +63,11 @@ TEST_CASE("extractLeadingComment handles block openers, JetBrains banners, and l
 	}
 
 	SECTION("strips decorative JetBrains star borders") {
-		constexpr std::string_view text =
-			"/**********************************\n"
-			" * Copyright (c) 2023 Acme.\n"
-			" * All rights reserved.\n"
-			" **********************************/\n"
-			"class Foo {};\n";
+		constexpr std::string_view text = "/**********************************\n"
+		                                  " * Copyright (c) 2023 Acme.\n"
+		                                  " * All rights reserved.\n"
+		                                  " **********************************/\n"
+		                                  "class Foo {};\n";
 		const auto extracted = extractLeadingComment(text, 0, cFamily);
 		REQUIRE(extracted.has_value());
 		REQUIRE(extracted->strippedText == "Copyright (c) 2023 Acme.\nAll rights reserved.");
@@ -83,12 +79,11 @@ TEST_CASE("extractLeadingComment handles block openers, JetBrains banners, and l
 	}
 
 	SECTION("stops line comment extraction at the first blank line") {
-		constexpr std::string_view text =
-			"// Copyright (c) 2025 Acme.\n"
-			"// All rights reserved.\n"
-			"\n"
-			"// Function docs\n"
-			"int main() {}\n";
+		constexpr std::string_view text = "// Copyright (c) 2025 Acme.\n"
+		                                  "// All rights reserved.\n"
+		                                  "\n"
+		                                  "// Function docs\n"
+		                                  "int main() {}\n";
 		const auto extracted = extractLeadingComment(text, 0, cFamily);
 		REQUIRE(extracted.has_value());
 		REQUIRE(extracted->styleName == "doubleslash");

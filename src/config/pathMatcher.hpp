@@ -3,6 +3,7 @@
 #include "util/pathUtil.hpp"
 #include "util/result.hpp"
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -13,7 +14,7 @@ class RE2;
 
 namespace rightstamp::config {
 
-enum class PatternKind {
+enum class PatternKind : std::uint8_t {
 	Glob,
 	Regex,
 };
@@ -21,7 +22,7 @@ enum class PatternKind {
 using util::normalizeRepoPath;
 
 class PathMatcher {
-public:
+  public:
 	[[nodiscard]] static util::Result<PathMatcher, std::string> compile(std::string_view pattern);
 
 	/// Matches against a path (normalises the input before matching).
@@ -38,7 +39,7 @@ public:
 		return patternKind;
 	}
 
-private:
+  private:
 	PathMatcher(std::string rawPatternText, PatternKind kindValue, std::shared_ptr<const re2::RE2> compiledRegex);
 
 	std::string raw;

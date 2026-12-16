@@ -1,10 +1,10 @@
 #include "document/preamble.hpp"
 
-#include <re2/re2.h>
-
+#include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <optional>
+#include <re2/re2.h>
 #include <string_view>
 
 namespace rightstamp::document {
@@ -30,12 +30,7 @@ bool isHorizontalSpace(char ch) {
 }
 
 bool isBlankLine(std::string_view line) {
-	for (const char ch : line) {
-		if (!isHorizontalSpace(ch)) {
-			return false;
-		}
-	}
-	return true;
+	return std::ranges::all_of(line, isHorizontalSpace);
 }
 
 struct LineSlice {
@@ -51,14 +46,14 @@ LineSlice readLineAt(std::string_view text, std::size_t pos) {
 		if (end > pos && text[end - 1] == '\r') {
 			--end;
 		}
-		return LineSlice{text.substr(pos, end - pos), end, text.size()};
+		return LineSlice{.content = text.substr(pos, end - pos), .contentEnd = end, .nextLineStart = text.size()};
 	}
 
 	std::size_t end = lfPos;
 	if (end > pos && text[end - 1] == '\r') {
 		--end;
 	}
-	return LineSlice{text.substr(pos, end - pos), end, lfPos + 1};
+	return LineSlice{.content = text.substr(pos, end - pos), .contentEnd = end, .nextLineStart = lfPos + 1};
 }
 
 bool onlyHorizontalSpaceUntilEol(std::string_view text, std::size_t pos) {
@@ -104,11 +99,8 @@ bool isGoBuildTag(std::string_view line) {
 	return false;
 }
 
-std::optional<std::size_t> matchDelimitedTag(std::string_view text,
-											 std::size_t pos,
-											 std::string_view openPrefix,
-											 std::string_view closeToken,
-											 bool requireSpaceOrCloseAfterPrefix) {
+std::optional<std::size_t> matchDelimitedTag(std::string_view text, std::size_t pos, std::string_view openPrefix,
+                                             std::string_view closeToken, bool requireSpaceOrCloseAfterPrefix) {
 	const std::string_view remaining = text.substr(pos);
 	if (!istartsWithAscii(remaining, openPrefix)) {
 		return std::nullopt;
@@ -138,7 +130,7 @@ std::optional<std::size_t> matchDelimitedTag(std::string_view text,
 } // namespace
 
 PreambleSpan scanPreamble(std::string_view text, std::size_t startOffset) {
-	PreambleSpan span{startOffset, startOffset};
+	PreambleSpan span{.startOffset = startOffset, .endOffset = startOffset};
 	if (startOffset >= text.size()) {
 		return span;
 	}

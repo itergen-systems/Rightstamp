@@ -5,6 +5,7 @@
 #include "util/result.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <span>
@@ -14,13 +15,13 @@
 
 namespace rightstamp::engine {
 
-enum class RunMode {
+enum class RunMode : std::uint8_t {
 	Check,
 	Fix,
 	FixDryRun,
 };
 
-enum class FileStatus {
+enum class FileStatus : std::uint8_t {
 	Unchanged,
 	Updated,
 	NeedsUpdate,
@@ -66,10 +67,9 @@ struct PipelineSummary {
 /// Executes the end-to-end copyright header pipeline against a repository.
 /// `repoFiles` provides the repository's known file list (used for full-repo scans
 /// and for filtering expanded directories when `config.git.respectGitignore` is true).
-[[nodiscard]] util::Result<PipelineSummary, std::string> runPipeline(
-	const config::Config& config,
-	git::HistoryProvider& historyProvider,
-	const PipelineOptions& options,
-	std::span<const std::string> repoFiles = {});
+[[nodiscard]] util::Result<PipelineSummary, std::string> runPipeline(const config::Config& config,
+                                                                     git::HistoryProvider& historyProvider,
+                                                                     const PipelineOptions& options,
+                                                                     std::span<const std::string> repoFiles = {});
 
 } // namespace rightstamp::engine

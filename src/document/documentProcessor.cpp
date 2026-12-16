@@ -3,10 +3,9 @@
 #include "document/preamble.hpp"
 #include "style/commentStyle.hpp"
 
-#include <re2/re2.h>
-
 #include <algorithm>
 #include <cstddef>
+#include <re2/re2.h>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -25,7 +24,7 @@ bool isBinaryContent(std::string_view content) {
 }
 
 bool isWhitespaceOnly(std::string_view content) {
-	return std::all_of(content.begin(), content.end(), [](char ch) {
+	return std::ranges::all_of(content, [](char ch) {
 		return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v';
 	});
 }
@@ -124,25 +123,22 @@ std::string normalizeForYearComparison(std::string_view text) {
 }
 
 bool matchesAnyReplace(const style::ExtractedComment& extracted, std::span<const util::RegexPattern> replaces) {
-	return std::any_of(replaces.begin(), replaces.end(), [&extracted](const util::RegexPattern& pattern) {
+	return std::ranges::any_of(replaces, [&extracted](const util::RegexPattern& pattern) {
 		return pattern.matches(extracted.rawText) || pattern.matches(extracted.strippedText);
 	});
 }
 
 bool looksLikeForeignLicense(std::string_view strippedText) {
 	static const re2::RE2 foreignRegex{
-		R"((?i)(?:copyright|\(c\)|\x{00A9}|spdx-license-identifier|licensed under|all rights reserved|permission is hereby granted|redistribution and use|apache license|mit license|gnu general public license|bsd \d-clause))"};
+	    R"((?i)(?:copyright|\(c\)|\x{00A9}|spdx-license-identifier|licensed under|all rights reserved|permission is hereby granted|redistribution and use|apache license|mit license|gnu general public license|bsd \d-clause))"};
 	return re2::RE2::PartialMatch(strippedText, foreignRegex);
 }
 
-std::string assembleDocument(bool hasBom,
-							 std::string_view preambleText,
-							 std::string_view formattedHeader,
-							 std::string_view bodyText,
-							 std::string_view lineEnding) {
+std::string assembleDocument(bool hasBom, std::string_view preambleText, std::string_view formattedHeader,
+                             std::string_view bodyText, std::string_view lineEnding) {
 	std::string out;
 	out.reserve((hasBom ? utf8Bom.size() : 0) + preambleText.size() + formattedHeader.size() + bodyText.size() +
-				(lineEnding.size() * 4));
+	            (lineEnding.size() * 4));
 
 	if (hasBom) {
 		out.append(utf8Bom);
@@ -167,7 +163,7 @@ std::string assembleDocument(bool hasBom,
 } // namespace
 
 std::optional<std::string> extractOriginalComment(std::string_view content,
-												  std::span<const style::CommentStyle> acceptedStyles) {
+                                                  std::span<const style::CommentStyle> acceptedStyles) {
 	if (isBinaryContent(content) || acceptedStyles.empty()) {
 		return std::nullopt;
 	}
@@ -180,7 +176,7 @@ std::optional<std::string> extractOriginalComment(std::string_view content,
 
 	const PreambleSpan preamble = scanPreamble(content, bomOffset);
 	const std::size_t afterPreamble =
-		preamble.hasPreamble() ? skipOneLineEnding(content, preamble.endOffset) : bomOffset;
+	    preamble.hasPreamble() ? skipOneLineEnding(content, preamble.endOffset) : bomOffset;
 	const std::size_t firstContentOffset = skipLeadingBlankLines(content, afterPreamble);
 
 	auto extracted = style::extractLeadingComment(content, firstContentOffset, acceptedStyles);
@@ -194,28 +190,28 @@ DocumentResult processDocument(const ProcessRequest& request) {
 	const std::string_view content = request.content;
 
 	if (isBinaryContent(content)) {
-		return DocumentResult{DocumentStatus::SkippedBinary, {}};
+		return DocumentResult{.status = DocumentStatus::SkippedBinary, .content = {}};
 	}
 
 	if (!request.resolvedStyle.has_value()) {
-		return DocumentResult{DocumentStatus::SkippedUnsupported, {}};
+		return DocumentResult{.status = DocumentStatus::SkippedUnsupported, .content = {}};
 	}
 
 	const bool hasBom = content.starts_with(utf8Bom);
 	const std::size_t bomOffset = hasBom ? utf8Bom.size() : 0;
 
 	if (isWhitespaceOnly(content.substr(bomOffset))) {
-		return DocumentResult{DocumentStatus::SkippedEmpty, {}};
+		return DocumentResult{.status = DocumentStatus::SkippedEmpty, .content = {}};
 	}
 
 	const std::string_view lineEnding = detectLineEnding(content.substr(bomOffset));
 	const PreambleSpan preamble = scanPreamble(content, bomOffset);
 	const std::string_view preambleText =
-		preamble.hasPreamble() ? content.substr(preamble.startOffset, preamble.endOffset - preamble.startOffset)
-							   : std::string_view{};
+	    preamble.hasPreamble() ? content.substr(preamble.startOffset, preamble.endOffset - preamble.startOffset)
+		                       : std::string_view{};
 
 	const std::size_t afterPreamble =
-		preamble.hasPreamble() ? skipOneLineEnding(content, preamble.endOffset) : bomOffset;
+	    preamble.hasPreamble() ? skipOneLineEnding(content, preamble.endOffset) : bomOffset;
 	const std::size_t firstContentOffset = skipLeadingBlankLines(content, afterPreamble);
 
 	const style::ResolvedStyle& resolvedStyle = *request.resolvedStyle;
@@ -229,28 +225,30 @@ DocumentResult processDocument(const ProcessRequest& request) {
 
 		// 1. Exact header match in primary style
 		if (extracted->styleName == resolvedStyle.primary.name && extracted->rawText == formattedHeader) {
-			std::string candidate = assembleDocument(hasBom, preambleText, formattedHeader, bodyAfterComment, lineEnding);
+			std::string candidate =
+			    assembleDocument(hasBom, preambleText, formattedHeader, bodyAfterComment, lineEnding);
 			if (candidate == content) {
-				return DocumentResult{DocumentStatus::Unchanged, {}};
+				return DocumentResult{.status = DocumentStatus::Unchanged, .content = {}};
 			}
-			return DocumentResult{DocumentStatus::Updated, std::move(candidate)};
+			return DocumentResult{.status = DocumentStatus::Updated, .content = std::move(candidate)};
 		}
 
 		// 2. Outdated / legacy header (matches `replaces` regex or year/style-normalised target)
 		const bool isLegacyOrOutdated =
-			matchesAnyReplace(*extracted, request.replaces) ||
-			(normalizeForYearComparison(extracted->strippedText) == normalizeForYearComparison(request.renderedHeader));
+		    matchesAnyReplace(*extracted, request.replaces) ||
+		    (normalizeForYearComparison(extracted->strippedText) == normalizeForYearComparison(request.renderedHeader));
 		if (isLegacyOrOutdated) {
-			std::string candidate = assembleDocument(hasBom, preambleText, formattedHeader, bodyAfterComment, lineEnding);
+			std::string candidate =
+			    assembleDocument(hasBom, preambleText, formattedHeader, bodyAfterComment, lineEnding);
 			if (candidate == content) {
-				return DocumentResult{DocumentStatus::Unchanged, {}};
+				return DocumentResult{.status = DocumentStatus::Unchanged, .content = {}};
 			}
-			return DocumentResult{DocumentStatus::Updated, std::move(candidate)};
+			return DocumentResult{.status = DocumentStatus::Updated, .content = std::move(candidate)};
 		}
 
 		// 3. Different, legitimate third-party licence -> leave untouched
 		if (looksLikeForeignLicense(extracted->strippedText)) {
-			return DocumentResult{DocumentStatus::SkippedForeignLicense, {}};
+			return DocumentResult{.status = DocumentStatus::SkippedForeignLicense, .content = {}};
 		}
 
 		// 4. Ordinary non-licence comment -> insert header above it
@@ -259,9 +257,9 @@ DocumentResult processDocument(const ProcessRequest& request) {
 	const std::string_view bodyText = content.substr(firstContentOffset);
 	std::string updated = assembleDocument(hasBom, preambleText, formattedHeader, bodyText, lineEnding);
 	if (updated == content) {
-		return DocumentResult{DocumentStatus::Unchanged, {}};
+		return DocumentResult{.status = DocumentStatus::Unchanged, .content = {}};
 	}
-	return DocumentResult{DocumentStatus::Updated, std::move(updated)};
+	return DocumentResult{.status = DocumentStatus::Updated, .content = std::move(updated)};
 }
 
 } // namespace rightstamp::document

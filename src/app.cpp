@@ -32,10 +32,8 @@ bool anyExplicitPathIsDirectory(const std::filesystem::path& workingDir, const s
 	return false;
 }
 
-void printReports(const engine::PipelineSummary& summary,
-				  cli::Verbosity verbosity,
-				  std::ostream& out,
-				  std::ostream& err) {
+void printReports(const engine::PipelineSummary& summary, cli::Verbosity verbosity, std::ostream& out,
+                  std::ostream& err) {
 	for (const engine::FileReport& report : summary.reports) {
 		switch (report.status) {
 			case engine::FileStatus::Updated:
@@ -62,7 +60,7 @@ void printReports(const engine::PipelineSummary& summary,
 			case engine::FileStatus::SkippedSymlink:
 				if (verbosity == cli::Verbosity::Verbose) {
 					out << "skipped (" << engine::skipReasonLabel(report.status) << "): " << report.repoRelativePath
-						<< '\n';
+					    << '\n';
 				}
 				break;
 			case engine::FileStatus::Error:
@@ -73,8 +71,8 @@ void printReports(const engine::PipelineSummary& summary,
 
 	if (verbosity == cli::Verbosity::Verbose) {
 		out << "summary: checked=" << summary.checked << " updated=" << summary.updated
-			<< " needs_update=" << summary.needsUpdate << " unchanged=" << summary.unchanged
-			<< " skipped=" << summary.skipped << " errors=" << summary.errors << '\n';
+		    << " needs_update=" << summary.needsUpdate << " unchanged=" << summary.unchanged
+		    << " skipped=" << summary.skipped << " errors=" << summary.errors << '\n';
 	}
 }
 
@@ -90,11 +88,8 @@ ExitCode run(std::span<const std::string_view> args, std::ostream& out, std::ost
 	return run(args, cwd, out, err, std::nullopt);
 }
 
-ExitCode run(std::span<const std::string_view> args,
-			 const std::filesystem::path& workingDir,
-			 std::ostream& out,
-			 std::ostream& err,
-			 std::optional<int> currentYearOverride) {
+ExitCode run(std::span<const std::string_view> args, const std::filesystem::path& workingDir, std::ostream& out,
+             std::ostream& err, std::optional<int> currentYearOverride) {
 	auto parsed = cli::parseCliArgs(args);
 	if (!parsed) {
 		err << "rightstamp: " << parsed.error() << '\n';
@@ -143,8 +138,8 @@ ExitCode run(std::span<const std::string_view> args,
 
 	// List repo files when running a full-repo scan or when directory expansion needs gitignore filtering.
 	std::vector<std::string> repoFiles;
-	const bool needsRepoFiles = opts.paths.empty() ||
-								(cfg.git.respectGitignore && anyExplicitPathIsDirectory(workingDir, opts.paths));
+	const bool needsRepoFiles =
+	    opts.paths.empty() || (cfg.git.respectGitignore && anyExplicitPathIsDirectory(workingDir, opts.paths));
 	if (needsRepoFiles) {
 		auto filesRes = provider.listRepositoryFiles(cfg.git.respectGitignore);
 		if (!filesRes) {

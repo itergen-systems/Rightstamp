@@ -1,9 +1,9 @@
 #include "config/pathMatcher.hpp"
 
-#include <re2/re2.h>
-
 #include <cstddef>
 #include <memory>
+#include <optional>
+#include <re2/re2.h>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -76,9 +76,57 @@ void appendPositiveRange(std::string& out, char start, char end) {
 	appendCharClassLiteral(out, end);
 }
 
+util::Result<char, std::string> readClassChar(std::string_view pattern, std::size_t& index) {
+	const char ch = pattern[index];
+	if (ch != '\\') {
+		++index;
+		return util::Result<char, std::string>::ok(ch);
+	}
+	if (index + 1 >= pattern.size()) {
+		return util::Result<char, std::string>::err("trailing backslash in glob character class");
+	}
+	const char escaped = pattern[index + 1];
+	index += 2;
+	return util::Result<char, std::string>::ok(escaped);
+}
+
+std::optional<std::string> appendCharClassAtom(std::string_view pattern, std::size_t& index, bool negated,
+                                               std::string& body) {
+	auto startChar = readClassChar(pattern, index);
+	if (!startChar) {
+		return std::move(startChar).error();
+	}
+
+	const bool isRange = index + 1 < pattern.size() && pattern[index] == '-' && pattern[index + 1] != ']';
+	if (!isRange) {
+		if (negated || startChar.value() != '/') {
+			appendCharClassLiteral(body, startChar.value());
+		}
+		return std::nullopt;
+	}
+
+	++index; // skip '-'
+	auto endChar = readClassChar(pattern, index);
+	if (!endChar) {
+		return std::move(endChar).error();
+	}
+
+	if (static_cast<unsigned char>(startChar.value()) > static_cast<unsigned char>(endChar.value())) {
+		return "invalid character range in glob pattern";
+	}
+
+	if (negated) {
+		appendCharClassLiteral(body, startChar.value());
+		body.push_back('-');
+		appendCharClassLiteral(body, endChar.value());
+	} else {
+		appendPositiveRange(body, startChar.value(), endChar.value());
+	}
+	return std::nullopt;
+}
+
 util::Result<std::string, std::string> parseCharClass(std::string_view pattern, std::size_t& index) {
-	// pattern[index] is '['
-	++index;
+	++index; // consume '['
 	if (index >= pattern.size()) {
 		return util::Result<std::string, std::string>::err("unclosed character class '[' in glob pattern");
 	}
@@ -100,61 +148,20 @@ util::Result<std::string, std::string> parseCharClass(std::string_view pattern, 
 			break;
 		}
 		firstInClass = false;
-
-		char current = pattern[index];
-		if (current == '\\') {
-			if (index + 1 >= pattern.size()) {
-				return util::Result<std::string, std::string>::err("trailing backslash in glob character class");
-			}
-			current = pattern[index + 1];
-			index += 2;
-		} else {
-			++index;
-		}
-
-		if (index + 1 < pattern.size() && pattern[index] == '-' && pattern[index + 1] != ']') {
-			++index; // skip '-'
-			char rangeEnd = pattern[index];
-			if (rangeEnd == '\\') {
-				if (index + 1 >= pattern.size()) {
-					return util::Result<std::string, std::string>::err("trailing backslash in glob character class");
-				}
-				rangeEnd = pattern[index + 1];
-				index += 2;
-			} else {
-				++index;
-			}
-
-			if (static_cast<unsigned char>(current) > static_cast<unsigned char>(rangeEnd)) {
-				return util::Result<std::string, std::string>::err("invalid character range in glob pattern");
-			}
-
-			if (negated) {
-				appendCharClassLiteral(body, current);
-				body.push_back('-');
-				appendCharClassLiteral(body, rangeEnd);
-			} else {
-				appendPositiveRange(body, current, rangeEnd);
-			}
-		} else {
-			if (negated || current != '/') {
-				appendCharClassLiteral(body, current);
-			}
+		if (auto err = appendCharClassAtom(pattern, index, negated, body); err.has_value()) {
+			return util::Result<std::string, std::string>::err(std::move(*err));
 		}
 	}
 
 	if (!closed) {
 		return util::Result<std::string, std::string>::err("unclosed character class '[' in glob pattern");
 	}
-
 	if (negated) {
 		return util::Result<std::string, std::string>::ok("[^/" + body + "]");
 	}
-
 	if (body.empty()) {
 		return util::Result<std::string, std::string>::err("character class in glob cannot match only '/'");
 	}
-
 	return util::Result<std::string, std::string>::ok("[" + body + "]");
 }
 
@@ -166,6 +173,80 @@ bool isSegmentBoundaryBefore(std::string_view pattern, std::size_t index) {
 	return prev == '/' || prev == '{' || prev == ',';
 }
 
+void translateStars(std::string_view rawPattern, std::size_t& index, std::string& out) {
+	const std::size_t startIndex = index;
+	while (index < rawPattern.size() && rawPattern[index] == '*') {
+		++index;
+	}
+	if (index - startIndex == 1) {
+		out += "[^/]*";
+		return;
+	}
+
+	const bool atStart = isSegmentBoundaryBefore(rawPattern, startIndex);
+	const bool followedBySlash = index < rawPattern.size() && rawPattern[index] == '/';
+	if (atStart && followedBySlash) {
+		out += "(?:.*/)?";
+		++index; // consume '/'
+	} else {
+		out += ".*";
+	}
+}
+
+std::optional<std::string> translateGlobToken(std::string_view rawPattern, std::size_t& index, std::size_t& braceDepth,
+                                              std::string& out) {
+	const char ch = rawPattern[index];
+	if (ch == '\\') {
+		if (index + 1 >= rawPattern.size()) {
+			return "trailing backslash in glob pattern";
+		}
+		appendRegexLiteral(out, rawPattern[index + 1]);
+		index += 2;
+		return std::nullopt;
+	}
+	if (ch == '*') {
+		translateStars(rawPattern, index, out);
+		return std::nullopt;
+	}
+	if (ch == '?') {
+		out += "[^/]";
+		++index;
+		return std::nullopt;
+	}
+	if (ch == '[') {
+		auto charClass = parseCharClass(rawPattern, index);
+		if (!charClass) {
+			return std::move(charClass).error();
+		}
+		out += charClass.value();
+		return std::nullopt;
+	}
+	if (ch == '{') {
+		++braceDepth;
+		out += "(?:";
+		++index;
+		return std::nullopt;
+	}
+	if (ch == ',') {
+		out.push_back(braceDepth > 0 ? '|' : ',');
+		++index;
+		return std::nullopt;
+	}
+	if (ch == '}') {
+		if (braceDepth == 0) {
+			return "unexpected '}' in glob pattern";
+		}
+		--braceDepth;
+		out.push_back(')');
+		++index;
+		return std::nullopt;
+	}
+
+	appendRegexLiteral(out, ch);
+	++index;
+	return std::nullopt;
+}
+
 util::Result<std::string, std::string> translateGlobToRegex(std::string_view rawPattern) {
 	while (rawPattern.starts_with("./")) {
 		rawPattern.remove_prefix(2);
@@ -173,7 +254,6 @@ util::Result<std::string, std::string> translateGlobToRegex(std::string_view raw
 	while (rawPattern.starts_with('/')) {
 		rawPattern.remove_prefix(1);
 	}
-
 	if (rawPattern.empty()) {
 		return util::Result<std::string, std::string>::err("glob pattern cannot be empty");
 	}
@@ -183,90 +263,15 @@ util::Result<std::string, std::string> translateGlobToRegex(std::string_view raw
 
 	std::size_t braceDepth = 0;
 	std::size_t index = 0;
-
 	while (index < rawPattern.size()) {
-		const char ch = rawPattern[index];
-
-		if (ch == '\\') {
-			if (index + 1 >= rawPattern.size()) {
-				return util::Result<std::string, std::string>::err("trailing backslash in glob pattern");
-			}
-			appendRegexLiteral(out, rawPattern[index + 1]);
-			index += 2;
-			continue;
+		if (auto err = translateGlobToken(rawPattern, index, braceDepth, out); err.has_value()) {
+			return util::Result<std::string, std::string>::err(std::move(*err));
 		}
-
-		if (ch == '*') {
-			const std::size_t startIndex = index;
-			while (index < rawPattern.size() && rawPattern[index] == '*') {
-				++index;
-			}
-			const std::size_t starCount = index - startIndex;
-			if (starCount == 1) {
-				out += "[^/]*";
-			} else {
-				const bool atStart = isSegmentBoundaryBefore(rawPattern, startIndex);
-				const bool followedBySlash = index < rawPattern.size() && rawPattern[index] == '/';
-				if (atStart && followedBySlash) {
-					out += "(?:.*/)?";
-					++index; // consume '/'
-				} else {
-					out += ".*";
-				}
-			}
-			continue;
-		}
-
-		if (ch == '?') {
-			out += "[^/]";
-			++index;
-			continue;
-		}
-
-		if (ch == '[') {
-			auto charClass = parseCharClass(rawPattern, index);
-			if (!charClass) {
-				return util::Result<std::string, std::string>::err(std::move(charClass).error());
-			}
-			out += charClass.value();
-			continue;
-		}
-
-		if (ch == '{') {
-			++braceDepth;
-			out += "(?:";
-			++index;
-			continue;
-		}
-
-		if (ch == ',') {
-			if (braceDepth > 0) {
-				out.push_back('|');
-			} else {
-				out.push_back(',');
-			}
-			++index;
-			continue;
-		}
-
-		if (ch == '}') {
-			if (braceDepth == 0) {
-				return util::Result<std::string, std::string>::err("unexpected '}' in glob pattern");
-			}
-			--braceDepth;
-			out.push_back(')');
-			++index;
-			continue;
-		}
-
-		appendRegexLiteral(out, ch);
-		++index;
 	}
 
 	if (braceDepth != 0) {
 		return util::Result<std::string, std::string>::err("unclosed '{' in glob pattern");
 	}
-
 	return util::Result<std::string, std::string>::ok(std::move(out));
 }
 
@@ -283,8 +288,9 @@ util::Result<std::shared_ptr<const re2::RE2>, std::string> compileRe2(std::strin
 
 } // namespace
 
-PathMatcher::PathMatcher(std::string rawPatternText, PatternKind kindValue, std::shared_ptr<const re2::RE2> compiledRegex)
-	: raw(std::move(rawPatternText)), patternKind(kindValue), regex(std::move(compiledRegex)) {}
+PathMatcher::PathMatcher(std::string rawPatternText, PatternKind kindValue,
+                         std::shared_ptr<const re2::RE2> compiledRegex)
+    : raw(std::move(rawPatternText)), patternKind(kindValue), regex(std::move(compiledRegex)) {}
 
 util::Result<PathMatcher, std::string> PathMatcher::compile(std::string_view pattern) {
 	if (pattern.empty()) {
@@ -299,10 +305,10 @@ util::Result<PathMatcher, std::string> PathMatcher::compile(std::string_view pat
 		auto compiled = compileRe2(expr);
 		if (!compiled) {
 			return util::Result<PathMatcher, std::string>::err("invalid regex '" + std::string{expr} +
-															   "': " + compiled.error());
+			                                                   "': " + compiled.error());
 		}
 		return util::Result<PathMatcher, std::string>::ok(
-			PathMatcher{std::string{pattern}, PatternKind::Regex, std::move(compiled).value()});
+		    PathMatcher{std::string{pattern}, PatternKind::Regex, std::move(compiled).value()});
 	}
 
 	auto regexText = translateGlobToRegex(pattern);
@@ -313,11 +319,11 @@ util::Result<PathMatcher, std::string> PathMatcher::compile(std::string_view pat
 	auto compiled = compileRe2(regexText.value());
 	if (!compiled) {
 		return util::Result<PathMatcher, std::string>::err("failed to compile glob '" + std::string{pattern} +
-														   "': " + compiled.error());
+		                                                   "': " + compiled.error());
 	}
 
 	return util::Result<PathMatcher, std::string>::ok(
-		PathMatcher{std::string{pattern}, PatternKind::Glob, std::move(compiled).value()});
+	    PathMatcher{std::string{pattern}, PatternKind::Glob, std::move(compiled).value()});
 }
 
 bool PathMatcher::matches(std::string_view path) const {

@@ -11,8 +11,8 @@
 namespace rightstamp::config {
 
 inline constexpr std::array<std::string_view, 2> defaultConfigFilenames{
-	"rightstamp.toml",
-	".rightstamp.toml",
+    "rightstamp.toml",
+    ".rightstamp.toml",
 };
 
 struct DiscoveredConfig {
@@ -27,8 +27,8 @@ struct DiscoveredConfig {
 /// Locates the Rightstamp config file. If explicitConfigPath is provided, validates
 /// that it exists as a regular file. Otherwise searches for `rightstamp.toml` then
 /// `.rightstamp.toml` in the git repository root (or startDir if outside a git repo).
-[[nodiscard]] util::Result<DiscoveredConfig, std::string> discoverConfig(
-	const std::filesystem::path& startDir,
-	const std::optional<std::filesystem::path>& explicitConfigPath = std::nullopt);
+[[nodiscard]] util::Result<DiscoveredConfig, std::string>
+discoverConfig(const std::filesystem::path& startDir,
+               const std::optional<std::filesystem::path>& explicitConfigPath = std::nullopt);
 
 } // namespace rightstamp::config

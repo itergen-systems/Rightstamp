@@ -1,5 +1,6 @@
 #include "git/yearResolver.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <ctime>
 #include <optional>
@@ -31,11 +32,9 @@ YearRange resolveYears(const FileHistory& history, int currentYear, YearMode mod
 		endYear = history.lastCommitYear.value_or(currentYear);
 	}
 
-	if (endYear < startYear) {
-		endYear = startYear;
-	}
+	endYear = std::max(endYear, startYear);
 
-	return YearRange{startYear, endYear};
+	return YearRange{.startYear = startYear, .endYear = endYear};
 }
 
 std::vector<std::string> resolveAuthors(const FileHistory& history, const std::optional<std::string>& currentUserName) {

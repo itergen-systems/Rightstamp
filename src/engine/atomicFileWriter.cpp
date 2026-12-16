@@ -52,7 +52,7 @@ util::Result<bool, std::string> atomicWriteFile(const std::filesystem::path& tar
 
 	const std::filesystem::path parentDir = targetPath.parent_path();
 	const std::string tempName = targetPath.filename().string() + ".rightstamp.tmp." +
-								 std::to_string(currentProcessId()) + "." + std::to_string(nextTempId());
+	                             std::to_string(currentProcessId()) + "." + std::to_string(nextTempId());
 	const std::filesystem::path tempPath = parentDir.empty() ? std::filesystem::path{tempName} : (parentDir / tempName);
 
 	const auto cleanupTemp = [&]() {
@@ -88,14 +88,14 @@ util::Result<bool, std::string> atomicWriteFile(const std::filesystem::path& tar
 		const DWORD err = GetLastError();
 		cleanupTemp();
 		return util::Result<bool, std::string>::err("failed to replace '" + targetPath.string() + "' (Win32 error " +
-													std::to_string(err) + ")");
+		                                            std::to_string(err) + ")");
 	}
 #else
 	if (std::rename(tempPath.c_str(), targetPath.c_str()) != 0) {
 		const int err = errno;
 		cleanupTemp();
 		return util::Result<bool, std::string>::err("failed to replace '" + targetPath.string() +
-													"': " + std::strerror(err));
+		                                            "': " + std::strerror(err));
 	}
 #endif
 

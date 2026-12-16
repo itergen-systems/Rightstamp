@@ -1,8 +1,8 @@
-#include "config/configLoader.hpp"
 #include "config/scopeResolver.hpp"
 
-#include <catch2/catch_test_macros.hpp>
+#include "config/configLoader.hpp"
 
+#include <catch2/catch_test_macros.hpp>
 #include <string>
 #include <string_view>
 #include <variant>

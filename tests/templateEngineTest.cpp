@@ -1,8 +1,8 @@
-#include "templating/templateContext.hpp"
 #include "templating/templateEngine.hpp"
 
-#include <catch2/catch_test_macros.hpp>
+#include "templating/templateContext.hpp"
 
+#include <catch2/catch_test_macros.hpp>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -22,10 +22,9 @@ TemplateContext makeSampleContext() {
 	builtins.currentYear = 2026;
 	builtins.firstCommitYear = 2023;
 	builtins.lastCommitYear = 2025;
-	builtins.originalComment =
-		"NOTICE OF LICENCE AND COPYRIGHT\n"
-		"Copyright (c) 2018-2023 Acme Technologies Ltd.\n"
-		"Acme Holdings Ltd. (Est. 1998).";
+	builtins.originalComment = "NOTICE OF LICENCE AND COPYRIGHT\n"
+	                           "Copyright (c) 2018-2023 Acme Technologies Ltd.\n"
+	                           "Acme Holdings Ltd. (Est. 1998).";
 	builtins.repoRelativePath = "src\\config\\configLoader.cpp";
 	builtins.licenseName = "proprietary";
 	builtins.repoName = "Rightstamp";
@@ -63,14 +62,14 @@ TEST_CASE("Template interpolates camelCase built-ins, props, and literal escapes
 
 	SECTION("built-in variables and props fallback lookup") {
 		REQUIRE(renderOk("Copyright (c) {{ startYear }}-{{ endYear }} {{ props.owner }}", ctx) ==
-				"Copyright (c) 2023-2026 Itergen Systems Ltd.");
+		        "Copyright (c) 2023-2026 Itergen Systems Ltd.");
 		REQUIRE(renderOk("Copyright (c) {{startYear}} {{owner}}", ctx) == "Copyright (c) 2023 Itergen Systems Ltd.");
-		REQUIRE(renderOk("{{startYear}}-{{endYear}} ({{currentYear}}; git {{firstCommitYear}}-{{lastCommitYear}})", ctx) ==
-				"2023-2026 (2026; git 2023-2025)");
+		REQUIRE(renderOk("{{startYear}}-{{endYear}} ({{currentYear}}; git {{firstCommitYear}}-{{lastCommitYear}})",
+		                 ctx) == "2023-2026 (2026; git 2023-2025)");
 		REQUIRE(renderOk("{{filepath}} | {{dir}} | {{filename}} | {{fileStem}} | {{fileExt}}", ctx) ==
-				"src/config/configLoader.cpp | src/config | configLoader.cpp | configLoader | cpp");
+		        "src/config/configLoader.cpp | src/config | configLoader.cpp | configLoader | cpp");
 		REQUIRE(renderOk("{{project}} / {{license}} / {{props.license}}", ctx) ==
-				"Rightstamp / proprietary / CustomPropLicense");
+		        "Rightstamp / proprietary / CustomPropLicense");
 		REQUIRE(renderOk("Authors: {{authors}}", ctx) == "Authors: Alice, Bob, Alice");
 	}
 
@@ -85,7 +84,7 @@ TEST_CASE("Template interpolates camelCase built-ins, props, and literal escapes
 
 	SECTION("escaped delimiters render literally while preserving other backslashes") {
 		REQUIRE(renderOk(R"(Literal \{\{startYear\}\} and \{\% if \%\} and C:\foo\bar)", ctx) ==
-				R"(Literal {{startYear}} and {% if %} and C:\foo\bar)");
+		        R"(Literal {{startYear}} and {% if %} and C:\foo\bar)");
 	}
 
 	SECTION("preformatted years is not a built-in variable") {
@@ -100,75 +99,71 @@ TEST_CASE("Template handles set, conditionals, loops, and whitespace stripping",
 
 	SECTION("standalone control-flow and set lines leave no stray blank lines") {
 		constexpr std::string_view tpl =
-			"{% set headerYear = originalComment | regexExtract('Copyright \\(c\\) (\\d{4})', 1) | toInt %}\n"
-			"{% set firstYear = headerYear ?? startYear %}\n"
-			"Copyright (c) {{ firstYear }}{% if endYear > firstYear %}-{{ endYear }}{% endif %} {{ props.owner }}\n"
-			"{% if props.spdx %}\n"
-			"SPDX-License-Identifier: {{ props.spdx }}\n"
-			"{% endif %}\n"
-			"{% if props.missing %}\n"
-			"Should not appear\n"
-			"{% endif %}\n";
+		    "{% set headerYear = originalComment | regexExtract('Copyright \\(c\\) (\\d{4})', 1) | toInt %}\n"
+		    "{% set firstYear = headerYear ?? startYear %}\n"
+		    "Copyright (c) {{ firstYear }}{% if endYear > firstYear %}-{{ endYear }}{% endif %} {{ props.owner }}\n"
+		    "{% if props.spdx %}\n"
+		    "SPDX-License-Identifier: {{ props.spdx }}\n"
+		    "{% endif %}\n"
+		    "{% if props.missing %}\n"
+		    "Should not appear\n"
+		    "{% endif %}\n";
 
-		REQUIRE(renderOk(tpl, ctx) ==
-				"Copyright (c) 2018-2026 Itergen Systems Ltd.\n"
-				"SPDX-License-Identifier: MIT\n");
+		REQUIRE(renderOk(tpl, ctx) == "Copyright (c) 2018-2026 Itergen Systems Ltd.\n"
+		                              "SPDX-License-Identifier: MIT\n");
 	}
 
 	SECTION("set works inside if branches and shadows outer set values") {
-		constexpr std::string_view tpl =
-			"{% set label = 'initial' %}\n"
-			"{% if props.internal %}\n"
-			"{% set label = 'internal' %}\n"
-			"{% endif %}\n"
-			"{{ label }}";
+		constexpr std::string_view tpl = "{% set label = 'initial' %}\n"
+		                                 "{% if props.internal %}\n"
+		                                 "{% set label = 'internal' %}\n"
+		                                 "{% endif %}\n"
+		                                 "{{ label }}";
 		REQUIRE(renderOk(tpl, ctx) == "internal");
 	}
 
 	SECTION("if / elif / else and boolean operators") {
 		constexpr std::string_view tpl =
-			"{% if startYear < 2020 %}old"
-			"{% elif startYear >= 2023 and props.internal and not props.missing %}modern-internal"
-			"{% else %}other{% endif %}";
+		    "{% if startYear < 2020 %}old"
+		    "{% elif startYear >= 2023 and props.internal and not props.missing %}modern-internal"
+		    "{% else %}other{% endif %}";
 		REQUIRE(renderOk(tpl, ctx) == "modern-internal");
 	}
 
 	SECTION("in, not in, and RE2 matches operators") {
 		REQUIRE(renderOk("{% if 'cpp' in props.tags and 'rust' not in props.tags %}yes{% endif %}", ctx) == "yes");
-		REQUIRE(renderOk("{% if 'config' in filepath and filepath matches '^src/.*\\.cpp$' %}matched{% endif %}", ctx) ==
-				"matched");
+		REQUIRE(renderOk("{% if 'config' in filepath and filepath matches '^src/.*\\.cpp$' %}matched{% endif %}",
+		                 ctx) == "matched");
 	}
 
 	SECTION("for loop over list and explicit trim markers") {
-		constexpr std::string_view tpl =
-			"Authors:\n"
-			"{% for a in authors | unique | sort %}\n"
-			"  - {{ a }}\n"
-			"{% endfor %}\n";
-		REQUIRE(renderOk(tpl, ctx) ==
-				"Authors:\n"
-				"  - Alice\n"
-				"  - Bob\n");
+		constexpr std::string_view tpl = "Authors:\n"
+		                                 "{% for a in authors | unique | sort %}\n"
+		                                 "  - {{ a }}\n"
+		                                 "{% endfor %}\n";
+		REQUIRE(renderOk(tpl, ctx) == "Authors:\n"
+		                              "  - Alice\n"
+		                              "  - Bob\n");
 
 		REQUIRE(renderOk("Hello   {{- ' ' -}}   World", ctx) == "Hello World");
 	}
 }
 
 TEST_CASE("Template supports camelCase filters, conversions, min/max, fallbacks, and RE2 regex operations",
-		  "[templating]") {
+          "[templating]") {
 	const auto ctx = makeSampleContext();
 
 	SECTION("string filters") {
 		REQUIRE(renderOk("{{ '  hello world  ' | trim | title }}", ctx) == "Hello World");
 		REQUIRE(renderOk("{{ 'Rightstamp' | upper }} / {{ 'Rightstamp' | lower }}", ctx) == "RIGHTSTAMP / rightstamp");
 		REQUIRE(renderOk("{{ filename | replace('.cpp', '.hpp') | prefix('include/') | suffix('!') }}", ctx) ==
-				"include/configLoader.hpp!");
+		        "include/configLoader.hpp!");
 	}
 
 	SECTION("list filters") {
 		REQUIRE(renderOk("{{ authors | unique | sort | join(' & ') }}", ctx) == "Alice & Bob");
 		REQUIRE(renderOk("{{ authors | first }} / {{ authors | last }} / {{ authors | length }}", ctx) ==
-				"Alice / Alice / 3");
+		        "Alice / Alice / 3");
 		REQUIRE(renderOk("{{ 'abcde' | length }}", ctx) == "5");
 	}
 
@@ -192,7 +187,7 @@ TEST_CASE("Template supports camelCase filters, conversions, min/max, fallbacks,
 
 	SECTION("RE2 regexReplace and regexExtract filters") {
 		REQUIRE(renderOk(R"({{ filepath | regexReplace('^src/([^/]+)/(.+)\.cpp$', '\1::\2') }})", ctx) ==
-				"config::configLoader");
+		        "config::configLoader");
 		REQUIRE(renderOk(R"({{ filepath | regexExtract('^src/([^/]+)/', 1) | upper }})", ctx) == "CONFIG");
 		REQUIRE(renderOk(R"({{ filepath | regexExtract('^modules/([^/]+)/', 1) | default('core') }})", ctx) == "core");
 	}

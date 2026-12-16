@@ -3,11 +3,12 @@
 #include "config/config.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <string_view>
 
 namespace rightstamp::config {
 
-enum class ScopeOutcome {
+enum class ScopeOutcome : std::uint8_t {
 	Matched,
 	ExcludedImplicit,
 	ExcludedGlobal,
@@ -27,7 +28,7 @@ struct ScopeMatch {
 /// Resolves which [[license]] rule applies to a repository-relative path.
 /// The referenced Config must outlive the ScopeResolver.
 class ScopeResolver {
-public:
+  public:
 	explicit ScopeResolver(const Config& configuration) noexcept : config(&configuration) {}
 
 	/// Resolves a repository-relative path (normalised automatically).
@@ -40,7 +41,7 @@ public:
 	/// Returns the merged property map for a matched license (license props override global props).
 	[[nodiscard]] PropertyMap effectiveProps(const LicenseRule& license) const;
 
-private:
+  private:
 	const Config* config;
 };
 

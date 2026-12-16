@@ -1,8 +1,7 @@
 #include "cli/cliParser.hpp"
 
-#include <catch2/catch_test_macros.hpp>
-
 #include <array>
+#include <catch2/catch_test_macros.hpp>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -33,8 +32,8 @@ TEST_CASE("parseCliArgs parses commands, flags, and path separator", "[cli]") {
 	}
 
 	SECTION("fix command with options and explicit -- path separator") {
-		const std::array<std::string_view, 7> args{
-			"fix", "--config=custom.toml", "--dry-run", "--allow-shallow", "-v", "--", "-leading-dash.cpp"};
+		const std::array<std::string_view, 7> args{"fix", "--config=custom.toml", "--dry-run", "--allow-shallow", "-v",
+		                                           "--",  "-leading-dash.cpp"};
 		const auto res = parseCliArgs(args);
 		REQUIRE(res.hasValue());
 		REQUIRE(res.value().command == Command::Fix);

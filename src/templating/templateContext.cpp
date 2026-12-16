@@ -28,7 +28,7 @@ TemplateContext TemplateContext::build(const BuiltinVars& builtinVars, const uti
 	std::string fileStem = filename;
 	std::string fileExt;
 	if (const std::size_t dotPos = filename.rfind('.');
-		dotPos != std::string_view::npos && dotPos > 0 && dotPos + 1 < filename.size()) {
+	    dotPos != std::string_view::npos && dotPos > 0 && dotPos + 1 < filename.size()) {
 		fileStem = filename.substr(0, dotPos);
 		fileExt = filename.substr(dotPos + 1);
 	}
@@ -43,15 +43,14 @@ TemplateContext TemplateContext::build(const BuiltinVars& builtinVars, const uti
 	ctx.setBuiltin("startYear", TemplateValue{builtinVars.startYear});
 	ctx.setBuiltin("endYear", TemplateValue{builtinVars.endYear});
 	ctx.setBuiltin("currentYear", TemplateValue{builtinVars.currentYear});
-	ctx.setBuiltin("firstCommitYear",
-				   builtinVars.firstCommitYear.has_value() ? TemplateValue{*builtinVars.firstCommitYear}
-														   : TemplateValue::undefined());
-	ctx.setBuiltin("lastCommitYear",
-				   builtinVars.lastCommitYear.has_value() ? TemplateValue{*builtinVars.lastCommitYear}
-														  : TemplateValue::undefined());
-	ctx.setBuiltin("originalComment",
-				   builtinVars.originalComment.has_value() ? TemplateValue{*builtinVars.originalComment}
-														   : TemplateValue::undefined());
+	ctx.setBuiltin("firstCommitYear", builtinVars.firstCommitYear.has_value()
+	                                      ? TemplateValue{*builtinVars.firstCommitYear}
+										  : TemplateValue::undefined());
+	ctx.setBuiltin("lastCommitYear", builtinVars.lastCommitYear.has_value() ? TemplateValue{*builtinVars.lastCommitYear}
+	                                                                        : TemplateValue::undefined());
+	ctx.setBuiltin("originalComment", builtinVars.originalComment.has_value()
+	                                      ? TemplateValue{*builtinVars.originalComment}
+										  : TemplateValue::undefined());
 	ctx.setBuiltin("filepath", TemplateValue{normalizedPath});
 	ctx.setBuiltin("dir", TemplateValue{std::move(dir)});
 	ctx.setBuiltin("filename", TemplateValue{std::move(filename)});

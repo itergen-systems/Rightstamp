@@ -83,9 +83,7 @@ bool isDecorativeStarLine(std::string_view trimmed) {
 	if (trimmed.empty()) {
 		return false;
 	}
-	return std::all_of(trimmed.begin(), trimmed.end(), [](char ch) {
-		return ch == '*';
-	});
+	return std::ranges::all_of(trimmed, [](char ch) { return ch == '*'; });
 }
 
 bool iequalsAscii(std::string_view lhs, std::string_view rhs) {
@@ -106,9 +104,7 @@ bool isAlphaWord(std::string_view token) {
 	if (token.empty()) {
 		return false;
 	}
-	return std::all_of(token.begin(), token.end(), [](char ch) {
-		return std::isalpha(static_cast<unsigned char>(ch)) != 0;
-	});
+	return std::ranges::all_of(token, [](char ch) { return std::isalpha(static_cast<unsigned char>(ch)) != 0; });
 }
 
 bool lineStartsWithPrefix(std::string_view lineText, std::string_view prefixToken, bool caseInsensitive) {
@@ -133,9 +129,8 @@ bool lineStartsWithPrefix(std::string_view lineText, std::string_view prefixToke
 	return true;
 }
 
-std::optional<ExtractedComment> tryExtractBlockComment(std::string_view text,
-													   std::size_t startOffset,
-													   const CommentStyle& style) {
+std::optional<ExtractedComment> tryExtractBlockComment(std::string_view text, std::size_t startOffset,
+                                                       const CommentStyle& style) {
 	const std::string_view remaining = text.substr(startOffset);
 	if (!remaining.starts_with(style.open)) {
 		return std::nullopt;
@@ -200,9 +195,8 @@ std::optional<ExtractedComment> tryExtractBlockComment(std::string_view text,
 	return extracted;
 }
 
-std::optional<ExtractedComment> tryExtractLineComment(std::string_view text,
-													  std::size_t startOffset,
-													  const CommentStyle& style) {
+std::optional<ExtractedComment> tryExtractLineComment(std::string_view text, std::size_t startOffset,
+                                                      const CommentStyle& style) {
 	const std::string_view prefixToken = trimRightHorizontal(style.line);
 	if (prefixToken.empty()) {
 		return std::nullopt;
@@ -299,9 +293,8 @@ std::string CommentStyle::format(std::string_view headerText, std::string_view l
 	return out;
 }
 
-std::optional<ExtractedComment> extractLeadingComment(std::string_view text,
-													  std::size_t startOffset,
-													  std::span<const CommentStyle> acceptedStyles) {
+std::optional<ExtractedComment> extractLeadingComment(std::string_view text, std::size_t startOffset,
+                                                      std::span<const CommentStyle> acceptedStyles) {
 	if (startOffset >= text.size() || acceptedStyles.empty()) {
 		return std::nullopt;
 	}
@@ -320,7 +313,7 @@ std::optional<ExtractedComment> extractLeadingComment(std::string_view text,
 	}
 
 	// Sort block openers longest-first (e.g. `/**` before `/*`).
-	std::stable_sort(blockStyles.begin(), blockStyles.end(), [](const CommentStyle* lhs, const CommentStyle* rhs) {
+	std::ranges::stable_sort(blockStyles, [](const CommentStyle* lhs, const CommentStyle* rhs) {
 		return lhs->open.size() > rhs->open.size();
 	});
 
@@ -331,7 +324,7 @@ std::optional<ExtractedComment> extractLeadingComment(std::string_view text,
 	}
 
 	// Sort line prefixes longest-first.
-	std::stable_sort(lineStyles.begin(), lineStyles.end(), [](const CommentStyle* lhs, const CommentStyle* rhs) {
+	std::ranges::stable_sort(lineStyles, [](const CommentStyle* lhs, const CommentStyle* rhs) {
 		return trimRightHorizontal(lhs->line).size() > trimRightHorizontal(rhs->line).size();
 	});
 

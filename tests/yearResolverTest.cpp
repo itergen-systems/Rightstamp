@@ -1,7 +1,6 @@
 #include "git/yearResolver.hpp"
 
 #include <catch2/catch_test_macros.hpp>
-
 #include <optional>
 #include <string>
 #include <vector>
@@ -60,7 +59,7 @@ TEST_CASE("resolveYears handles single years, ranges, dirty edits, CI stability,
 }
 
 TEST_CASE("resolveAuthors preserves chronological order, deduplicates, and includes current user on local edits",
-		  "[git][years]") {
+          "[git][years]") {
 	SECTION("clean tracked file keeps only committed authors") {
 		const FileHistory clean{2023, 2025, {"Alice", "Bob", "Alice"}, false};
 		REQUIRE(resolveAuthors(clean, std::string{"Charlie"}) == std::vector<std::string>{"Alice", "Bob"});

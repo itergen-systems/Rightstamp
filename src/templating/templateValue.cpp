@@ -10,38 +10,34 @@
 namespace rightstamp::templating {
 
 TemplateValue TemplateValue::fromPropertyValue(const util::PropertyValue& prop) {
-	return std::visit(
-		[](const auto& val) -> TemplateValue {
-			return TemplateValue{val};
-		},
-		prop);
+	return std::visit([](const auto& val) -> TemplateValue { return TemplateValue{val}; }, prop);
 }
 
 bool TemplateValue::isTruthy() const noexcept {
-	if (isUndefined()) {
-		return false;
+	if (const auto* val = std::get_if<bool>(&storage); val != nullptr) {
+		return *val;
 	}
-	if (isBool()) {
-		return asBool();
+	if (const auto* val = std::get_if<std::int64_t>(&storage); val != nullptr) {
+		return *val != 0;
 	}
-	if (isInt()) {
-		return asInt() != 0;
+	if (const auto* val = std::get_if<std::string>(&storage); val != nullptr) {
+		return !val->empty();
 	}
-	if (isString()) {
-		return !asString().empty();
+	if (const auto* val = std::get_if<std::vector<std::string>>(&storage); val != nullptr) {
+		return !val->empty();
 	}
-	return !asList().empty();
+	return false;
 }
 
 bool TemplateValue::isEmptyOrUndefined() const noexcept {
 	if (isUndefined()) {
 		return true;
 	}
-	if (isString()) {
-		return asString().empty();
+	if (const auto* val = std::get_if<std::string>(&storage); val != nullptr) {
+		return val->empty();
 	}
-	if (isList()) {
-		return asList().empty();
+	if (const auto* val = std::get_if<std::vector<std::string>>(&storage); val != nullptr) {
+		return val->empty();
 	}
 	return false;
 }
@@ -50,23 +46,26 @@ std::optional<std::string> TemplateValue::toString() const {
 	if (isUndefined()) {
 		return std::nullopt;
 	}
-	if (isString()) {
-		return asString();
+	if (const auto* val = std::get_if<std::string>(&storage); val != nullptr) {
+		return *val;
 	}
-	if (isBool()) {
-		return asBool() ? std::string{"true"} : std::string{"false"};
+	if (const auto* val = std::get_if<bool>(&storage); val != nullptr) {
+		return *val ? std::string{"true"} : std::string{"false"};
 	}
-	if (isInt()) {
-		return std::to_string(asInt());
+	if (const auto* val = std::get_if<std::int64_t>(&storage); val != nullptr) {
+		return std::to_string(*val);
 	}
 
-	const auto& list = asList();
+	const auto* list = std::get_if<std::vector<std::string>>(&storage);
+	if (list == nullptr) {
+		return std::nullopt;
+	}
 	std::string joined;
-	for (std::size_t i = 0; i < list.size(); ++i) {
+	for (std::size_t i = 0; i < list->size(); ++i) {
 		if (i > 0) {
 			joined.append(", ");
 		}
-		joined.append(list[i]);
+		joined.append((*list)[i]);
 	}
 	return joined;
 }
@@ -78,30 +77,43 @@ bool TemplateValue::equals(const TemplateValue& other) const noexcept {
 	if (isUndefined()) {
 		return true;
 	}
-	if (isString()) {
-		return asString() == other.asString();
+	if (const auto* lhs = std::get_if<std::string>(&storage); lhs != nullptr) {
+		const auto* rhs = std::get_if<std::string>(&other.storage);
+		return rhs != nullptr && *lhs == *rhs;
 	}
-	if (isBool()) {
-		return asBool() == other.asBool();
+	if (const auto* lhs = std::get_if<bool>(&storage); lhs != nullptr) {
+		const auto* rhs = std::get_if<bool>(&other.storage);
+		return rhs != nullptr && *lhs == *rhs;
 	}
-	if (isInt()) {
-		return asInt() == other.asInt();
+	if (const auto* lhs = std::get_if<std::int64_t>(&storage); lhs != nullptr) {
+		const auto* rhs = std::get_if<std::int64_t>(&other.storage);
+		return rhs != nullptr && *lhs == *rhs;
 	}
-	return asList() == other.asList();
+	const auto* lhs = std::get_if<std::vector<std::string>>(&storage);
+	const auto* rhs = std::get_if<std::vector<std::string>>(&other.storage);
+	return lhs != nullptr && rhs != nullptr && *lhs == *rhs;
 }
 
 std::optional<int> TemplateValue::compare(const TemplateValue& other) const noexcept {
-	if (isInt() && other.isInt()) {
-		if (asInt() < other.asInt()) {
+	if (const auto* lhs = std::get_if<std::int64_t>(&storage); lhs != nullptr) {
+		const auto* rhs = std::get_if<std::int64_t>(&other.storage);
+		if (rhs == nullptr) {
+			return std::nullopt;
+		}
+		if (*lhs < *rhs) {
 			return -1;
 		}
-		if (asInt() > other.asInt()) {
+		if (*lhs > *rhs) {
 			return 1;
 		}
 		return 0;
 	}
-	if (isString() && other.isString()) {
-		const int cmp = asString().compare(other.asString());
+	if (const auto* lhs = std::get_if<std::string>(&storage); lhs != nullptr) {
+		const auto* rhs = std::get_if<std::string>(&other.storage);
+		if (rhs == nullptr) {
+			return std::nullopt;
+		}
+		const int cmp = lhs->compare(*rhs);
 		if (cmp < 0) {
 			return -1;
 		}

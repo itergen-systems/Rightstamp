@@ -21,7 +21,7 @@ struct ResolvedStyle {
 [[nodiscard]] bool isBuiltinCommentStyle(std::string_view name);
 
 class StyleRegistry {
-public:
+  public:
 	/// Creates a registry populated with all built-in comment styles and default language mappings.
 	[[nodiscard]] static StyleRegistry withDefaults();
 
@@ -30,10 +30,8 @@ public:
 
 	/// Adds a user style mapping rule (first matching user rule wins per filename/extension).
 	/// If acceptStyles is empty, defaults to {primaryStyle}. primaryStyle is always accepted.
-	void addRule(std::span<const std::string> extensions,
-				 std::span<const std::string> filenames,
-				 std::string primaryStyle,
-				 std::vector<std::string> acceptStyles = {});
+	void addRule(std::span<const std::string> extensions, std::span<const std::string> filenames,
+	             std::string primaryStyle, std::vector<std::string> acceptStyles = {});
 
 	[[nodiscard]] std::optional<CommentStyle> findStyleDefinition(std::string_view name) const;
 
@@ -41,7 +39,7 @@ public:
 	/// Returns std::nullopt if no user rule or built-in default matches the file.
 	[[nodiscard]] std::optional<ResolvedStyle> resolveForPath(std::string_view repoRelativePath) const;
 
-private:
+  private:
 	struct MappingEntry {
 		std::string primaryName;
 		std::vector<std::string> acceptNames;

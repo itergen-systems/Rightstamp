@@ -1,5 +1,6 @@
 #include "git/processRunner.hpp"
 
+#include <array>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -14,12 +15,11 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <windows.h>
-
 #include <algorithm>
 #include <cwctype>
 #include <map>
 #include <thread>
+#include <windows.h>
 
 namespace rightstamp::git {
 
@@ -37,6 +37,8 @@ struct HandleGuard {
 
 	HandleGuard(const HandleGuard&) = delete;
 	HandleGuard& operator=(const HandleGuard&) = delete;
+	HandleGuard(HandleGuard&&) = delete;
+	HandleGuard& operator=(HandleGuard&&) = delete;
 
 	void reset(HANDLE replacement = nullptr) noexcept {
 		if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
@@ -60,8 +62,7 @@ std::wstring utf8ToWide(std::string_view utf8) {
 }
 
 std::wstring quoteWindowsArg(std::wstring_view arg) {
-	const bool needsQuotes =
-		arg.empty() || arg.find_first_of(L" \t\n\v\"") != std::wstring_view::npos;
+	const bool needsQuotes = arg.empty() || arg.find_first_of(L" \t\n\v\"") != std::wstring_view::npos;
 	if (!needsQuotes) {
 		return std::wstring{arg};
 	}
@@ -127,7 +128,6 @@ std::wstring buildEnvironmentBlock(const std::vector<std::pair<std::string, std:
 		while (*cursor != L'\0') {
 			const std::wstring_view entry{cursor};
 			cursor += entry.size() + 1;
-			// Skip special Windows drive entries starting with '=' (e.g. "=C:=C:\...") at pos 0? Keep them intact.
 			const std::size_t eqPos = entry.find(L'=', entry.starts_with(L'=') ? 1 : 0);
 			if (eqPos != std::wstring_view::npos) {
 				envMap.insert_or_assign(std::wstring{entry.substr(0, eqPos)}, std::wstring{entry.substr(eqPos + 1)});
@@ -153,10 +153,11 @@ std::wstring buildEnvironmentBlock(const std::vector<std::pair<std::string, std:
 
 std::string drainPipe(HANDLE pipe) {
 	std::string data;
-	char buffer[4096];
+	std::array<char, 4096> buffer{};
 	DWORD bytesRead = 0;
-	while (ReadFile(pipe, buffer, sizeof(buffer), &bytesRead, nullptr) != 0 && bytesRead > 0) {
-		data.append(buffer, static_cast<std::size_t>(bytesRead));
+	while (ReadFile(pipe, buffer.data(), static_cast<DWORD>(buffer.size()), &bytesRead, nullptr) != 0 &&
+	       bytesRead > 0) {
+		data.append(buffer.data(), static_cast<std::size_t>(bytesRead));
 	}
 	return data;
 }
@@ -180,7 +181,7 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 	HANDLE stdoutWriteRaw = nullptr;
 	if (CreatePipe(&stdoutReadRaw, &stdoutWriteRaw, &sa, 0) == 0) {
 		return util::Result<ProcessOutput, std::string>::err("failed to create stdout pipe: " +
-															 formatWin32Error(GetLastError()));
+		                                                     formatWin32Error(GetLastError()));
 	}
 	HandleGuard stdoutRead{stdoutReadRaw};
 	HandleGuard stdoutWrite{stdoutWriteRaw};
@@ -190,14 +191,14 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 	HANDLE stderrWriteRaw = nullptr;
 	if (CreatePipe(&stderrReadRaw, &stderrWriteRaw, &sa, 0) == 0) {
 		return util::Result<ProcessOutput, std::string>::err("failed to create stderr pipe: " +
-															 formatWin32Error(GetLastError()));
+		                                                     formatWin32Error(GetLastError()));
 	}
 	HandleGuard stderrRead{stderrReadRaw};
 	HandleGuard stderrWrite{stderrWriteRaw};
 	SetHandleInformation(stderrRead.handle, HANDLE_FLAG_INHERIT, 0);
 
 	HandleGuard nulInput{CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING,
-									 FILE_ATTRIBUTE_NORMAL, nullptr)};
+	                                 FILE_ATTRIBUTE_NORMAL, nullptr)};
 
 	STARTUPINFOW si{};
 	si.cb = sizeof(STARTUPINFOW);
@@ -225,34 +226,23 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 		creationFlags |= CREATE_UNICODE_ENVIRONMENT;
 	}
 
-	const BOOL started = CreateProcessW(nullptr,
-										cmdLine.data(),
-										nullptr,
-										nullptr,
-										TRUE,
-										creationFlags,
-										envPtr,
-										cwdPtr,
-										&si,
-										&pi);
+	const BOOL started =
+	    CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, TRUE, creationFlags, envPtr, cwdPtr, &si, &pi);
 	if (started == 0) {
 		const DWORD err = GetLastError();
-		return util::Result<ProcessOutput, std::string>::err("failed to execute '" + request.args.front() + "': " +
-															 formatWin32Error(err));
+		return util::Result<ProcessOutput, std::string>::err("failed to execute '" + request.args.front() +
+		                                                     "': " + formatWin32Error(err));
 	}
 
 	HandleGuard processHandle{pi.hProcess};
 	HandleGuard threadHandle{pi.hThread};
 
-	// Close child ends in parent so ReadFile sees EOF when child exits.
 	stdoutWrite.reset();
 	stderrWrite.reset();
 	nulInput.reset();
 
 	std::string stderrData;
-	std::thread stderrThread([&stderrData, handle = stderrRead.handle]() {
-		stderrData = drainPipe(handle);
-	});
+	std::thread stderrThread([&stderrData, handle = stderrRead.handle]() { stderrData = drainPipe(handle); });
 
 	std::string stdoutData = drainPipe(stdoutRead.handle);
 	stderrThread.join();
@@ -262,8 +252,11 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 	DWORD rawExitCode = 1;
 	GetExitCodeProcess(processHandle.handle, &rawExitCode);
 
-	return util::Result<ProcessOutput, std::string>::ok(
-		ProcessOutput{static_cast<int>(rawExitCode), std::move(stdoutData), std::move(stderrData)});
+	return util::Result<ProcessOutput, std::string>::ok(ProcessOutput{
+	    .exitCode = static_cast<int>(rawExitCode),
+	    .stdoutData = std::move(stdoutData),
+	    .stderrData = std::move(stderrData),
+	});
 }
 
 } // namespace rightstamp::git
@@ -296,6 +289,8 @@ struct FdGuard {
 
 	FdGuard(const FdGuard&) = delete;
 	FdGuard& operator=(const FdGuard&) = delete;
+	FdGuard(FdGuard&&) = delete;
+	FdGuard& operator=(FdGuard&&) = delete;
 
 	void reset(int replacement = -1) noexcept {
 		if (fd >= 0) {
@@ -305,6 +300,108 @@ struct FdGuard {
 	}
 };
 
+[[noreturn]] void execChildProcess(const ProcessRequest& request, FdGuard& stdoutRead, FdGuard& stdoutWrite,
+                                   FdGuard& stderrRead, FdGuard& stderrWrite) {
+	if (!request.workingDirectory.empty()) {
+		if (::chdir(request.workingDirectory.c_str()) != 0) {
+			::_exit(127);
+		}
+	}
+
+	for (const auto& [key, val] : request.envOverrides) {
+		::setenv(key.c_str(), val.c_str(), 1);
+	}
+
+	const int devNull = ::open("/dev/null", O_RDONLY);
+	if (devNull >= 0) {
+		::dup2(devNull, STDIN_FILENO);
+		::close(devNull);
+	}
+
+	::dup2(stdoutWrite.fd, STDOUT_FILENO);
+	::dup2(stderrWrite.fd, STDERR_FILENO);
+
+	stdoutRead.reset();
+	stdoutWrite.reset();
+	stderrRead.reset();
+	stderrWrite.reset();
+
+	std::vector<std::string> mutableArgs = request.args;
+	std::vector<char*> argv;
+	argv.reserve(mutableArgs.size() + 1);
+	for (std::string& arg : mutableArgs) {
+		argv.push_back(arg.data());
+	}
+	argv.push_back(nullptr);
+
+	::execvp(argv.front(), argv.data());
+	::_exit(127);
+}
+
+bool readPipeChunk(int fd, std::string& dest) {
+	std::array<char, 4096> buffer{};
+	const ssize_t bytesRead = ::read(fd, buffer.data(), buffer.size());
+	if (bytesRead > 0) {
+		dest.append(buffer.data(), static_cast<std::size_t>(bytesRead));
+		return true;
+	}
+	return false;
+}
+
+void drainPipesPoll(int stdoutFd, int stderrFd, std::string& stdoutData, std::string& stderrData) {
+	bool stdoutOpen = true;
+	bool stderrOpen = true;
+
+	while (stdoutOpen || stderrOpen) {
+		std::array<pollfd, 2> fds{};
+		nfds_t nfds = 0;
+		std::optional<std::size_t> stdoutIdx;
+		std::optional<std::size_t> stderrIdx;
+
+		if (stdoutOpen) {
+			stdoutIdx = static_cast<std::size_t>(nfds);
+			fds.at(*stdoutIdx).fd = stdoutFd;
+			fds.at(*stdoutIdx).events = POLLIN;
+			++nfds;
+		}
+		if (stderrOpen) {
+			stderrIdx = static_cast<std::size_t>(nfds);
+			fds.at(*stderrIdx).fd = stderrFd;
+			fds.at(*stderrIdx).events = POLLIN;
+			++nfds;
+		}
+
+		const int ready = ::poll(fds.data(), nfds, -1);
+		if (ready < 0) {
+			if (errno == EINTR) {
+				continue;
+			}
+			break;
+		}
+
+		constexpr short readableMask = POLLIN | POLLHUP | POLLERR | POLLNVAL;
+		if (stdoutIdx.has_value() && (fds.at(*stdoutIdx).revents & readableMask) != 0) {
+			stdoutOpen = readPipeChunk(stdoutFd, stdoutData);
+		}
+		if (stderrIdx.has_value() && (fds.at(*stderrIdx).revents & readableMask) != 0) {
+			stderrOpen = readPipeChunk(stderrFd, stderrData);
+		}
+	}
+}
+
+int waitForChild(pid_t pid) {
+	int status = 0;
+	while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+
+	if (WIFEXITED(status)) {
+		return WEXITSTATUS(status);
+	}
+	if (WIFSIGNALED(status)) {
+		return 128 + WTERMSIG(status);
+	}
+	return 1;
+}
+
 } // namespace
 
 util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& request) {
@@ -312,18 +409,18 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 		return util::Result<ProcessOutput, std::string>::err("process command cannot be empty");
 	}
 
-	int stdoutPipe[2]{-1, -1};
-	if (::pipe(stdoutPipe) != 0) {
+	std::array<int, 2> stdoutPipe{-1, -1};
+	if (::pipe(stdoutPipe.data()) != 0) {
 		return util::Result<ProcessOutput, std::string>::err(std::string{"failed to create stdout pipe: "} +
-															 std::strerror(errno));
+		                                                     std::strerror(errno));
 	}
 	FdGuard stdoutRead{stdoutPipe[0]};
 	FdGuard stdoutWrite{stdoutPipe[1]};
 
-	int stderrPipe[2]{-1, -1};
-	if (::pipe(stderrPipe) != 0) {
+	std::array<int, 2> stderrPipe{-1, -1};
+	if (::pipe(stderrPipe.data()) != 0) {
 		return util::Result<ProcessOutput, std::string>::err(std::string{"failed to create stderr pipe: "} +
-															 std::strerror(errno));
+		                                                     std::strerror(errno));
 	}
 	FdGuard stderrRead{stderrPipe[0]};
 	FdGuard stderrWrite{stderrPipe[1]};
@@ -334,39 +431,7 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 	}
 
 	if (pid == 0) {
-		if (!request.workingDirectory.empty()) {
-			if (::chdir(request.workingDirectory.c_str()) != 0) {
-				::_exit(127);
-			}
-		}
-
-		for (const auto& [key, val] : request.envOverrides) {
-			::setenv(key.c_str(), val.c_str(), 1);
-		}
-
-		const int devNull = ::open("/dev/null", O_RDONLY);
-		if (devNull >= 0) {
-			::dup2(devNull, STDIN_FILENO);
-			::close(devNull);
-		}
-
-		::dup2(stdoutWrite.fd, STDOUT_FILENO);
-		::dup2(stderrWrite.fd, STDERR_FILENO);
-
-		stdoutRead.reset();
-		stdoutWrite.reset();
-		stderrRead.reset();
-		stderrWrite.reset();
-
-		std::vector<char*> argv;
-		argv.reserve(request.args.size() + 1);
-		for (const std::string& arg : request.args) {
-			argv.push_back(const_cast<char*>(arg.c_str()));
-		}
-		argv.push_back(nullptr);
-
-		::execvp(argv[0], argv.data());
-		::_exit(127);
+		execChildProcess(request, stdoutRead, stdoutWrite, stderrRead, stderrWrite);
 	}
 
 	stdoutWrite.reset();
@@ -374,67 +439,14 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 
 	std::string stdoutData;
 	std::string stderrData;
-	bool stdoutOpen = true;
-	bool stderrOpen = true;
+	drainPipesPoll(stdoutRead.fd, stderrRead.fd, stdoutData, stderrData);
 
-	while (stdoutOpen || stderrOpen) {
-		struct pollfd fds[2]{};
-		nfds_t nfds = 0;
-		std::optional<std::size_t> stdoutIdx;
-		std::optional<std::size_t> stderrIdx;
-
-		if (stdoutOpen) {
-			stdoutIdx = static_cast<std::size_t>(nfds);
-			fds[nfds].fd = stdoutRead.fd;
-			fds[nfds].events = POLLIN;
-			++nfds;
-		}
-		if (stderrOpen) {
-			stderrIdx = static_cast<std::size_t>(nfds);
-			fds[nfds].fd = stderrRead.fd;
-			fds[nfds].events = POLLIN;
-			++nfds;
-		}
-
-		const int ready = ::poll(fds, nfds, -1);
-		if (ready < 0) {
-			if (errno == EINTR) {
-				continue;
-			}
-			break;
-		}
-
-		char buffer[4096];
-		if (stdoutIdx.has_value() && (fds[*stdoutIdx].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0) {
-			const ssize_t n = ::read(stdoutRead.fd, buffer, sizeof(buffer));
-			if (n > 0) {
-				stdoutData.append(buffer, static_cast<std::size_t>(n));
-			} else {
-				stdoutOpen = false;
-			}
-		}
-		if (stderrIdx.has_value() && (fds[*stderrIdx].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0) {
-			const ssize_t n = ::read(stderrRead.fd, buffer, sizeof(buffer));
-			if (n > 0) {
-				stderrData.append(buffer, static_cast<std::size_t>(n));
-			} else {
-				stderrOpen = false;
-			}
-		}
-	}
-
-	int status = 0;
-	while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-
-	int exitCode = 1;
-	if (WIFEXITED(status)) {
-		exitCode = WEXITSTATUS(status);
-	} else if (WIFSIGNALED(status)) {
-		exitCode = 128 + WTERMSIG(status);
-	}
-
-	return util::Result<ProcessOutput, std::string>::ok(
-		ProcessOutput{exitCode, std::move(stdoutData), std::move(stderrData)});
+	const int exitCode = waitForChild(pid);
+	return util::Result<ProcessOutput, std::string>::ok(ProcessOutput{
+	    .exitCode = exitCode,
+	    .stdoutData = std::move(stdoutData),
+	    .stderrData = std::move(stderrData),
+	});
 }
 
 } // namespace rightstamp::git

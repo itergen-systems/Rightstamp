@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -7,14 +8,14 @@
 
 namespace rightstamp::cli {
 
-enum class Command {
+enum class Command : std::uint8_t {
 	Help,
 	Version,
 	Check,
 	Fix,
 };
 
-enum class Verbosity {
+enum class Verbosity : std::uint8_t {
 	Quiet,
 	Normal,
 	Verbose,

@@ -1,8 +1,7 @@
 #include "util/regexPattern.hpp"
 
-#include <re2/re2.h>
-
 #include <memory>
+#include <re2/re2.h>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -10,7 +9,7 @@
 namespace rightstamp::util {
 
 RegexPattern::RegexPattern(std::string rawPatternText, std::shared_ptr<const re2::RE2> compiledRegex)
-	: raw(std::move(rawPatternText)), regex(std::move(compiledRegex)) {}
+    : raw(std::move(rawPatternText)), regex(std::move(compiledRegex)) {}
 
 Result<RegexPattern, std::string> RegexPattern::compile(std::string_view pattern) {
 	if (pattern.empty()) {
@@ -23,7 +22,7 @@ Result<RegexPattern, std::string> RegexPattern::compile(std::string_view pattern
 	auto compiled = std::make_shared<re2::RE2>(pattern, options);
 	if (!compiled->ok()) {
 		return Result<RegexPattern, std::string>::err("invalid regex '" + std::string{pattern} +
-													  "': " + compiled->error());
+		                                              "': " + compiled->error());
 	}
 
 	return Result<RegexPattern, std::string>::ok(RegexPattern{std::string{pattern}, std::move(compiled)});

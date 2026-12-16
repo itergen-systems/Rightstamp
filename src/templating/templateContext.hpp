@@ -27,8 +27,8 @@ struct BuiltinVars {
 };
 
 class TemplateContext {
-public:
-	[[nodiscard]] static TemplateContext build(const BuiltinVars& builtins, const util::PropertyMap& props = {});
+  public:
+	[[nodiscard]] static TemplateContext build(const BuiltinVars& builtinVars, const util::PropertyMap& propMap = {});
 
 	void setBuiltin(std::string name, TemplateValue value);
 	void setProp(std::string name, TemplateValue value);
@@ -39,7 +39,7 @@ public:
 	/// Looks up a top-level variable (built-ins take precedence, falling back to props).
 	[[nodiscard]] TemplateValue lookupTopLevel(std::string_view name) const;
 
-private:
+  private:
 	std::map<std::string, TemplateValue, std::less<>> builtins;
 	std::map<std::string, TemplateValue, std::less<>> props;
 };

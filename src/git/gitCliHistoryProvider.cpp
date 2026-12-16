@@ -4,10 +4,11 @@
 #include "util/pathUtil.hpp"
 
 #include <algorithm>
-#include <charconv>
+#include <cctype>
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <string>
 #include <string_view>
@@ -19,7 +20,8 @@ namespace rightstamp::git {
 namespace {
 
 std::string_view trimWhitespace(std::string_view text) {
-	while (!text.empty() && (text.front() == ' ' || text.front() == '\t' || text.front() == '\r' || text.front() == '\n')) {
+	while (!text.empty() &&
+	       (text.front() == ' ' || text.front() == '\t' || text.front() == '\r' || text.front() == '\n')) {
 		text.remove_prefix(1);
 	}
 	while (!text.empty() && (text.back() == ' ' || text.back() == '\t' || text.back() == '\r' || text.back() == '\n')) {
@@ -34,9 +36,11 @@ std::optional<int> parseIsoYear(std::string_view isoDate) {
 		return std::nullopt;
 	}
 	int year = 0;
-	const auto [ptr, ec] = std::from_chars(trimmed.data(), trimmed.data() + 4, year);
-	if (ec != std::errc{} || ptr != trimmed.data() + 4) {
-		return std::nullopt;
+	for (const char ch : trimmed.substr(0, 4)) {
+		if (std::isdigit(static_cast<unsigned char>(ch)) == 0) {
+			return std::nullopt;
+		}
+		year = (year * 10) + (ch - '0');
 	}
 	return year;
 }
@@ -59,16 +63,16 @@ std::vector<std::string_view> splitNullSeparated(std::string_view data) {
 std::vector<std::string> buildChronologicalAuthors(const std::vector<std::string>& newestFirstAuthors) {
 	std::vector<std::string> chronological;
 	std::set<std::string_view> seen;
-	for (auto it = newestFirstAuthors.rbegin(); it != newestFirstAuthors.rend(); ++it) {
-		if (!it->empty() && seen.insert(*it).second) {
-			chronological.push_back(*it);
+	for (const std::string& author : std::views::reverse(newestFirstAuthors)) {
+		if (!author.empty() && seen.insert(author).second) {
+			chronological.push_back(author);
 		}
 	}
 	return chronological;
 }
 
 util::Result<ProcessOutput, std::string> runGit(const std::filesystem::path& repoRoot,
-												std::vector<std::string> gitArgs) {
+                                                std::vector<std::string> gitArgs) {
 	std::vector<std::string> fullArgs;
 	fullArgs.reserve(gitArgs.size() + 3);
 	fullArgs.emplace_back("git");
@@ -77,12 +81,11 @@ util::Result<ProcessOutput, std::string> runGit(const std::filesystem::path& rep
 	for (std::string& arg : gitArgs) {
 		fullArgs.push_back(std::move(arg));
 	}
-	return runProcess(ProcessRequest{std::move(fullArgs), repoRoot, {}});
+	return runProcess(ProcessRequest{.args = std::move(fullArgs), .workingDirectory = repoRoot, .envOverrides = {}});
 }
 
-void parsePorcelainStatus(std::string_view statusOutput,
-						  std::set<std::string, std::less<>>& localChangedPaths,
-						  std::map<std::string, std::string, std::less<>>& stagedRenameSources) {
+void parsePorcelainStatus(std::string_view statusOutput, std::set<std::string, std::less<>>& localChangedPaths,
+                          std::map<std::string, std::string, std::less<>>& stagedRenameSources) {
 	const auto records = splitNullSeparated(statusOutput);
 	for (std::size_t i = 0; i < records.size(); ++i) {
 		const std::string_view record = records[i];
@@ -111,21 +114,180 @@ void parsePorcelainStatus(std::string_view statusOutput,
 	}
 }
 
+struct BulkEntry {
+	std::string headPath;
+	std::optional<int> minYear;
+	std::optional<int> maxYear;
+	std::vector<std::string> revAuthors;
+};
+
+struct Transition {
+	char kind = '\0';
+	std::string oldPath;
+	std::string newPath;
+};
+
+using AliasMap = std::map<std::string, std::vector<std::size_t>, std::less<>>;
+
+void recordCommitTouch(const std::string& path, int commitYear, const std::string& author,
+                       const AliasMap& activeAliases, std::vector<BulkEntry>& entries) {
+	const auto it = activeAliases.find(path);
+	if (it == activeAliases.end()) {
+		return;
+	}
+	for (const std::size_t entryIdx : it->second) {
+		BulkEntry& entry = entries[entryIdx];
+		if (!entry.minYear.has_value() || commitYear < *entry.minYear) {
+			entry.minYear = commitYear;
+		}
+		if (!entry.maxYear.has_value() || commitYear > *entry.maxYear) {
+			entry.maxYear = commitYear;
+		}
+		if (!author.empty()) {
+			entry.revAuthors.push_back(author);
+		}
+	}
+}
+
+void applyCommitTransitions(const std::vector<Transition>& transitions, AliasMap& activeAliases) {
+	std::vector<std::pair<std::string, std::vector<std::size_t>>> additionsToOldPaths;
+	for (const Transition& tr : transitions) {
+		if (tr.kind == 'R' || tr.kind == 'C') {
+			if (const auto it = activeAliases.find(tr.newPath); it != activeAliases.end()) {
+				additionsToOldPaths.emplace_back(tr.oldPath, it->second);
+				if (tr.kind == 'R') {
+					activeAliases.erase(it);
+				}
+			}
+		}
+	}
+
+	for (const Transition& tr : transitions) {
+		if (tr.kind == 'A') {
+			activeAliases.erase(tr.newPath);
+		}
+	}
+
+	for (const auto& [oldPath, movedIndices] : additionsToOldPaths) {
+		auto& targetVec = activeAliases[oldPath];
+		for (const std::size_t idx : movedIndices) {
+			if (std::ranges::find(targetVec, idx) == targetVec.end()) {
+				targetVec.push_back(idx);
+			}
+		}
+	}
+}
+
+void consumeStatusToken(const std::vector<std::string_view>& tokens, std::size_t& tokIdx, int commitYear,
+                        const std::string& author, bool followRenames, const AliasMap& activeAliases,
+                        std::vector<BulkEntry>& entries, std::vector<Transition>& transitions) {
+	std::string_view statusTok = tokens[tokIdx++];
+	while (!statusTok.empty() && (statusTok.front() == '\n' || statusTok.front() == '\r')) {
+		statusTok.remove_prefix(1);
+	}
+	if (statusTok.empty()) {
+		return;
+	}
+
+	const char statusCode = statusTok.front();
+	if (statusCode == 'R' || statusCode == 'C') {
+		if (tokIdx + 1 >= tokens.size()) {
+			tokIdx = tokens.size();
+			return;
+		}
+		std::string oldPath = util::normalizeRepoPath(tokens[tokIdx++]);
+		std::string newPath = util::normalizeRepoPath(tokens[tokIdx++]);
+		recordCommitTouch(newPath, commitYear, author, activeAliases, entries);
+		if (followRenames) {
+			transitions.push_back(
+			    Transition{.kind = statusCode, .oldPath = std::move(oldPath), .newPath = std::move(newPath)});
+		}
+		return;
+	}
+
+	if (tokIdx >= tokens.size()) {
+		return;
+	}
+	std::string path = util::normalizeRepoPath(tokens[tokIdx++]);
+	recordCommitTouch(path, commitYear, author, activeAliases, entries);
+	if (statusCode == 'A') {
+		transitions.push_back(Transition{.kind = 'A', .oldPath = {}, .newPath = std::move(path)});
+	}
+}
+
+void processBulkCommitChunk(std::string_view chunk, bool followRenames, AliasMap& activeAliases,
+                            std::vector<BulkEntry>& entries) {
+	const std::size_t usPos = chunk.find('\x1f');
+	const std::size_t gsPos = chunk.find('\x1d');
+	if (usPos == std::string_view::npos || gsPos == std::string_view::npos || gsPos <= usPos) {
+		return;
+	}
+
+	const auto yearOpt = parseIsoYear(chunk.substr(0, usPos));
+	if (!yearOpt.has_value()) {
+		return;
+	}
+	const int commitYear = *yearOpt;
+	const std::string author{trimWhitespace(chunk.substr(usPos + 1, gsPos - (usPos + 1)))};
+
+	std::string_view diffPart = chunk.substr(gsPos + 1);
+	while (!diffPart.empty() && (diffPart.front() == '\0' || diffPart.front() == '\n' || diffPart.front() == '\r')) {
+		diffPart.remove_prefix(1);
+	}
+	if (diffPart.empty()) {
+		return;
+	}
+
+	const auto tokens = splitNullSeparated(diffPart);
+	std::vector<Transition> transitions;
+	std::size_t tokIdx = 0;
+
+	while (tokIdx < tokens.size()) {
+		consumeStatusToken(tokens, tokIdx, commitYear, author, followRenames, activeAliases, entries, transitions);
+	}
+
+	applyCommitTransitions(transitions, activeAliases);
+}
+
+void parseSingleLogLine(std::string_view line, FileHistory& history, std::vector<std::string>& revAuthors) {
+	const std::size_t sep = line.find('\x1f');
+	if (sep == std::string_view::npos) {
+		return;
+	}
+
+	const auto yearOpt = parseIsoYear(line.substr(0, sep));
+	if (!yearOpt.has_value()) {
+		return;
+	}
+
+	const int year = *yearOpt;
+	if (!history.firstCommitYear.has_value() || year < *history.firstCommitYear) {
+		history.firstCommitYear = year;
+	}
+	if (!history.lastCommitYear.has_value() || year > *history.lastCommitYear) {
+		history.lastCommitYear = year;
+	}
+
+	const std::string_view author = trimWhitespace(line.substr(sep + 1));
+	if (!author.empty()) {
+		revAuthors.emplace_back(author);
+	}
+}
+
 } // namespace
 
 GitCliHistoryProvider::GitCliHistoryProvider(std::filesystem::path root, bool follow)
-	: repoRoot(std::move(root)), followRenames(follow) {}
+    : repoRoot(std::move(root)), followRenames(follow) {}
 
-util::Result<std::unique_ptr<GitCliHistoryProvider>, std::string> GitCliHistoryProvider::create(
-	const std::filesystem::path& repoRoot,
-	bool followRenames) {
+util::Result<std::unique_ptr<GitCliHistoryProvider>, std::string>
+GitCliHistoryProvider::create(const std::filesystem::path& repoRoot, bool followRenames) {
 	auto checkRepo = runGit(repoRoot, {"rev-parse", "--is-inside-work-tree"});
 	if (!checkRepo) {
 		return util::Result<std::unique_ptr<GitCliHistoryProvider>, std::string>::err(checkRepo.error());
 	}
 	if (checkRepo.value().exitCode != 0 || trimWhitespace(checkRepo.value().stdoutData) != "true") {
 		return util::Result<std::unique_ptr<GitCliHistoryProvider>, std::string>::err(
-			"directory is not a git repository: '" + repoRoot.string() + "'");
+		    "directory is not a git repository: '" + repoRoot.string() + "'");
 	}
 
 	auto provider = std::unique_ptr<GitCliHistoryProvider>(new GitCliHistoryProvider{repoRoot, followRenames});
@@ -153,7 +315,7 @@ util::Result<std::unique_ptr<GitCliHistoryProvider>, std::string> GitCliHistoryP
 	}
 	if (statusRes.value().exitCode != 0) {
 		return util::Result<std::unique_ptr<GitCliHistoryProvider>, std::string>::err(
-			"git status failed: " + std::string{trimWhitespace(statusRes.value().stderrData)});
+		    "git status failed: " + std::string{trimWhitespace(statusRes.value().stderrData)});
 	}
 
 	parsePorcelainStatus(statusRes.value().stdoutData, provider->localChangedPaths, provider->stagedRenameSources);
@@ -166,8 +328,8 @@ util::Result<bool, std::string> GitCliHistoryProvider::isShallowRepository() con
 		return util::Result<bool, std::string>::err(res.error());
 	}
 	if (res.value().exitCode != 0) {
-		return util::Result<bool, std::string>::err(
-			"git rev-parse --is-shallow-repository failed: " + std::string{trimWhitespace(res.value().stderrData)});
+		return util::Result<bool, std::string>::err("git rev-parse --is-shallow-repository failed: " +
+		                                            std::string{trimWhitespace(res.value().stderrData)});
 	}
 	return util::Result<bool, std::string>::ok(trimWhitespace(res.value().stdoutData) == "true");
 }
@@ -183,25 +345,17 @@ util::Result<bool, std::string> GitCliHistoryProvider::preloadAll() {
 		return util::Result<bool, std::string>::ok(true);
 	}
 
-	// 1. Seed tracked files at HEAD so deleted historical files don't waste memory or pollute lineages.
 	auto treeRes = runGit(repoRoot, {"ls-tree", "-r", "--name-only", "-z", "HEAD"});
 	if (!treeRes) {
 		return util::Result<bool, std::string>::err(treeRes.error());
 	}
 	if (treeRes.value().exitCode != 0) {
-		return util::Result<bool, std::string>::err(
-			"git ls-tree failed: " + std::string{trimWhitespace(treeRes.value().stderrData)});
+		return util::Result<bool, std::string>::err("git ls-tree failed: " +
+		                                            std::string{trimWhitespace(treeRes.value().stderrData)});
 	}
 
-	struct BulkEntry {
-		std::string headPath;
-		std::optional<int> minYear;
-		std::optional<int> maxYear;
-		std::vector<std::string> revAuthors;
-	};
-
 	std::vector<BulkEntry> entries;
-	std::map<std::string, std::vector<std::size_t>, std::less<>> activeAliases;
+	AliasMap activeAliases;
 
 	for (const std::string_view rawPath : splitNullSeparated(treeRes.value().stdoutData)) {
 		const std::string normalized = util::normalizeRepoPath(rawPath);
@@ -209,7 +363,8 @@ util::Result<bool, std::string> GitCliHistoryProvider::preloadAll() {
 			continue;
 		}
 		const std::size_t idx = entries.size();
-		entries.push_back(BulkEntry{normalized, std::nullopt, std::nullopt, {}});
+		entries.push_back(
+		    BulkEntry{.headPath = normalized, .minYear = std::nullopt, .maxYear = std::nullopt, .revAuthors = {}});
 		activeAliases[normalized].push_back(idx);
 	}
 
@@ -218,14 +373,8 @@ util::Result<bool, std::string> GitCliHistoryProvider::preloadAll() {
 		return util::Result<bool, std::string>::ok(true);
 	}
 
-	// 2. Walk commit history newest-to-oldest in a single git invocation.
 	std::vector<std::string> logArgs{
-		"log",
-		"--format=%x1e%aI%x1f%aN%x1d",
-		"--name-status",
-		"-z",
-		followRenames ? "-M" : "--no-renames",
-		"HEAD",
+	    "log", "--format=%x1e%aI%x1f%aN%x1d", "--name-status", "-z", followRenames ? "-M" : "--no-renames", "HEAD",
 	};
 
 	auto logRes = runGit(repoRoot, std::move(logArgs));
@@ -233,8 +382,8 @@ util::Result<bool, std::string> GitCliHistoryProvider::preloadAll() {
 		return util::Result<bool, std::string>::err(logRes.error());
 	}
 	if (logRes.value().exitCode != 0) {
-		return util::Result<bool, std::string>::err(
-			"git log failed: " + std::string{trimWhitespace(logRes.value().stderrData)});
+		return util::Result<bool, std::string>::err("git log failed: " +
+		                                            std::string{trimWhitespace(logRes.value().stderrData)});
 	}
 
 	const std::string_view output = logRes.value().stdoutData;
@@ -243,118 +392,10 @@ util::Result<bool, std::string> GitCliHistoryProvider::preloadAll() {
 	while (commitStart != std::string_view::npos && !activeAliases.empty()) {
 		const std::size_t nextCommit = output.find('\x1e', commitStart + 1);
 		const std::string_view chunk = (nextCommit == std::string_view::npos)
-										   ? output.substr(commitStart + 1)
-										   : output.substr(commitStart + 1, nextCommit - (commitStart + 1));
+		                                   ? output.substr(commitStart + 1)
+		                                   : output.substr(commitStart + 1, nextCommit - (commitStart + 1));
 		commitStart = nextCommit;
-
-		const std::size_t usPos = chunk.find('\x1f');
-		const std::size_t gsPos = chunk.find('\x1d');
-		if (usPos == std::string_view::npos || gsPos == std::string_view::npos || gsPos <= usPos) {
-			continue;
-		}
-
-		const auto yearOpt = parseIsoYear(chunk.substr(0, usPos));
-		if (!yearOpt.has_value()) {
-			continue;
-		}
-		const int commitYear = *yearOpt;
-		const std::string author{trimWhitespace(chunk.substr(usPos + 1, gsPos - (usPos + 1)))};
-
-		std::string_view diffPart = chunk.substr(gsPos + 1);
-		while (!diffPart.empty() && (diffPart.front() == '\0' || diffPart.front() == '\n' || diffPart.front() == '\r')) {
-			diffPart.remove_prefix(1);
-		}
-		if (diffPart.empty()) {
-			continue;
-		}
-
-		const auto tokens = splitNullSeparated(diffPart);
-
-		struct Transition {
-			char kind = '\0';
-			std::string oldPath;
-			std::string newPath;
-		};
-		std::vector<Transition> transitions;
-
-		const auto recordTouch = [&](const std::string& path) {
-			const auto it = activeAliases.find(path);
-			if (it == activeAliases.end()) {
-				return;
-			}
-			for (const std::size_t entryIdx : it->second) {
-				BulkEntry& entry = entries[entryIdx];
-				if (!entry.minYear.has_value() || commitYear < *entry.minYear) {
-					entry.minYear = commitYear;
-				}
-				if (!entry.maxYear.has_value() || commitYear > *entry.maxYear) {
-					entry.maxYear = commitYear;
-				}
-				if (!author.empty()) {
-					entry.revAuthors.push_back(author);
-				}
-			}
-		};
-
-		std::size_t tokIdx = 0;
-		while (tokIdx < tokens.size()) {
-			std::string_view statusTok = tokens[tokIdx++];
-			while (!statusTok.empty() && (statusTok.front() == '\n' || statusTok.front() == '\r')) {
-				statusTok.remove_prefix(1);
-			}
-			if (statusTok.empty()) {
-				continue;
-			}
-
-			const char statusCode = statusTok.front();
-			if (statusCode == 'R' || statusCode == 'C') {
-				if (tokIdx + 1 >= tokens.size()) {
-					break;
-				}
-				std::string oldPath = util::normalizeRepoPath(tokens[tokIdx++]);
-				std::string newPath = util::normalizeRepoPath(tokens[tokIdx++]);
-				recordTouch(newPath);
-				if (followRenames) {
-					transitions.push_back(Transition{statusCode, std::move(oldPath), std::move(newPath)});
-				}
-			} else {
-				if (tokIdx >= tokens.size()) {
-					break;
-				}
-				std::string path = util::normalizeRepoPath(tokens[tokIdx++]);
-				recordTouch(path);
-				if (statusCode == 'A') {
-					transitions.push_back(Transition{'A', {}, std::move(path)});
-				}
-			}
-		}
-
-		// Apply lineage transitions for older commits:
-		// First snapshot moved aliases, clear terminated 'A' / 'R' destinations, then attach to old paths.
-		std::vector<std::pair<std::string, std::vector<std::size_t>>> additionsToOldPaths;
-		for (const Transition& tr : transitions) {
-			if (tr.kind == 'R' || tr.kind == 'C') {
-				if (const auto it = activeAliases.find(tr.newPath); it != activeAliases.end()) {
-					additionsToOldPaths.emplace_back(tr.oldPath, it->second);
-					if (tr.kind == 'R') {
-						activeAliases.erase(it);
-					}
-				}
-			}
-		}
-		for (const Transition& tr : transitions) {
-			if (tr.kind == 'A') {
-				activeAliases.erase(tr.newPath);
-			}
-		}
-		for (auto& [oldPath, movedIndices] : additionsToOldPaths) {
-			auto& targetVec = activeAliases[oldPath];
-			for (const std::size_t idx : movedIndices) {
-				if (std::find(targetVec.begin(), targetVec.end(), idx) == targetVec.end()) {
-					targetVec.push_back(idx);
-				}
-			}
-		}
+		processBulkCommitChunk(chunk, followRenames, activeAliases, entries);
 	}
 
 	for (const BulkEntry& entry : entries) {
@@ -370,8 +411,8 @@ util::Result<bool, std::string> GitCliHistoryProvider::preloadAll() {
 	return util::Result<bool, std::string>::ok(true);
 }
 
-util::Result<FileHistory, std::string> GitCliHistoryProvider::querySingleFileHistory(
-	std::string_view normalizedPath) const {
+util::Result<FileHistory, std::string>
+GitCliHistoryProvider::querySingleFileHistory(std::string_view normalizedPath) const {
 	FileHistory history;
 	history.hasLocalChanges = localChangedPaths.contains(normalizedPath);
 
@@ -399,9 +440,8 @@ util::Result<FileHistory, std::string> GitCliHistoryProvider::querySingleFileHis
 		return util::Result<FileHistory, std::string>::err(res.error());
 	}
 	if (res.value().exitCode != 0) {
-		return util::Result<FileHistory, std::string>::err(
-			"git log failed for '" + std::string{normalizedPath} +
-			"': " + std::string{trimWhitespace(res.value().stderrData)});
+		return util::Result<FileHistory, std::string>::err("git log failed for '" + std::string{normalizedPath} +
+		                                                   "': " + std::string{trimWhitespace(res.value().stderrData)});
 	}
 
 	std::vector<std::string> revAuthors;
@@ -416,29 +456,7 @@ util::Result<FileHistory, std::string> GitCliHistoryProvider::querySingleFileHis
 			line.remove_suffix(1);
 		}
 		pos = (lfPos == std::string_view::npos) ? stdoutView.size() : (lfPos + 1);
-
-		const std::size_t sep = line.find('\x1f');
-		if (sep == std::string_view::npos) {
-			continue;
-		}
-
-		const auto yearOpt = parseIsoYear(line.substr(0, sep));
-		if (!yearOpt.has_value()) {
-			continue;
-		}
-
-		const int year = *yearOpt;
-		if (!history.firstCommitYear.has_value() || year < *history.firstCommitYear) {
-			history.firstCommitYear = year;
-		}
-		if (!history.lastCommitYear.has_value() || year > *history.lastCommitYear) {
-			history.lastCommitYear = year;
-		}
-
-		const std::string_view author = trimWhitespace(line.substr(sep + 1));
-		if (!author.empty()) {
-			revAuthors.emplace_back(author);
-		}
+		parseSingleLogLine(line, history, revAuthors);
 	}
 
 	history.authors = buildChronologicalAuthors(revAuthors);
@@ -465,7 +483,6 @@ util::Result<FileHistory, std::string> GitCliHistoryProvider::fileHistory(std::s
 			return util::Result<FileHistory, std::string>::ok(std::move(hist));
 		}
 
-		// Not in HEAD (e.g. brand-new untracked or newly staged file)
 		FileHistory fresh;
 		fresh.hasLocalChanges = true;
 		return util::Result<FileHistory, std::string>::ok(std::move(fresh));
@@ -474,8 +491,8 @@ util::Result<FileHistory, std::string> GitCliHistoryProvider::fileHistory(std::s
 	return querySingleFileHistory(normalized);
 }
 
-util::Result<std::vector<std::string>, std::string> GitCliHistoryProvider::listRepositoryFiles(
-	bool respectGitignore) const {
+util::Result<std::vector<std::string>, std::string>
+GitCliHistoryProvider::listRepositoryFiles(bool respectGitignore) const {
 	std::vector<std::string> args{"ls-files", "-z", "--cached", "--others"};
 	if (respectGitignore) {
 		args.emplace_back("--exclude-standard");
@@ -487,7 +504,7 @@ util::Result<std::vector<std::string>, std::string> GitCliHistoryProvider::listR
 	}
 	if (res.value().exitCode != 0) {
 		return util::Result<std::vector<std::string>, std::string>::err(
-			"git ls-files failed: " + std::string{trimWhitespace(res.value().stderrData)});
+		    "git ls-files failed: " + std::string{trimWhitespace(res.value().stderrData)});
 	}
 
 	std::set<std::string, std::less<>> uniquePaths;
@@ -499,7 +516,7 @@ util::Result<std::vector<std::string>, std::string> GitCliHistoryProvider::listR
 	}
 
 	return util::Result<std::vector<std::string>, std::string>::ok(
-		std::vector<std::string>{uniquePaths.begin(), uniquePaths.end()});
+	    std::vector<std::string>{uniquePaths.begin(), uniquePaths.end()});
 }
 
 } // namespace rightstamp::git

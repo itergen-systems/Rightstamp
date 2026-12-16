@@ -1,7 +1,6 @@
 #include "document/preamble.hpp"
 
 #include <catch2/catch_test_macros.hpp>
-
 #include <string_view>
 
 using rightstamp::document::scanPreamble;
@@ -23,14 +22,13 @@ TEST_CASE("scanPreamble detects single and stacked language preambles", "[docume
 	}
 
 	SECTION("shebang plus PEP 263 Python encoding comment") {
-		constexpr std::string_view text =
-			"#!/usr/bin/env python3\n"
-			"# -*- coding: utf-8 -*-\n"
-			"import sys\n";
+		constexpr std::string_view text = "#!/usr/bin/env python3\n"
+		                                  "# -*- coding: utf-8 -*-\n"
+		                                  "import sys\n";
 		const auto span = scanPreamble(text);
 		REQUIRE(span.hasPreamble());
 		REQUIRE(text.substr(span.startOffset, span.endOffset - span.startOffset) ==
-				"#!/usr/bin/env python3\n# -*- coding: utf-8 -*-");
+		        "#!/usr/bin/env python3\n# -*- coding: utf-8 -*-");
 	}
 
 	SECTION("PEP 263 encoding comment on line 0 without shebang") {
@@ -50,36 +48,34 @@ TEST_CASE("scanPreamble detects single and stacked language preambles", "[docume
 		const auto cliSpan = scanPreamble(cliPhp);
 		REQUIRE(cliSpan.hasPreamble());
 		REQUIRE(cliPhp.substr(cliSpan.startOffset, cliSpan.endOffset - cliSpan.startOffset) ==
-				"#!/usr/bin/env php\n<?php");
+		        "#!/usr/bin/env php\n<?php");
 
 		// Inline PHP with code on the same line is not treated as a standalone preamble line
 		REQUIRE_FALSE(scanPreamble("<?php echo 1; ?>\n").hasPreamble());
 	}
 
 	SECTION("XML declaration and multi-line DOCTYPE stacked") {
-		constexpr std::string_view xhtml =
-			"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-			"<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\"\n"
-			"  \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n"
-			"\n"
-			"<html></html>\n";
+		constexpr std::string_view xhtml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		                                   "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\"\n"
+		                                   "  \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n"
+		                                   "\n"
+		                                   "<html></html>\n";
 		const auto span = scanPreamble(xhtml);
 		REQUIRE(span.hasPreamble());
 		REQUIRE(xhtml.substr(span.startOffset, span.endOffset - span.startOffset) ==
-				"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-				"<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\"\n"
-				"  \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">");
+		        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+		        "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\"\n"
+		        "  \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">");
 	}
 
 	SECTION("Go build tags stacked") {
-		constexpr std::string_view goText =
-			"//go:build linux && amd64\n"
-			"// +build linux,amd64\n"
-			"\n"
-			"package main\n";
+		constexpr std::string_view goText = "//go:build linux && amd64\n"
+		                                    "// +build linux,amd64\n"
+		                                    "\n"
+		                                    "package main\n";
 		const auto span = scanPreamble(goText);
 		REQUIRE(span.hasPreamble());
 		REQUIRE(goText.substr(span.startOffset, span.endOffset - span.startOffset) ==
-				"//go:build linux && amd64\n// +build linux,amd64");
+		        "//go:build linux && amd64\n// +build linux,amd64");
 	}
 }

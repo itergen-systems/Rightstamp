@@ -45,23 +45,21 @@ std::optional<std::string> extractLowerExtension(std::string_view basename) {
 
 const std::vector<CommentStyle>& builtinCommentStyles() {
 	static const std::vector<CommentStyle> styles{
-		CommentStyle{"slashstar", "/*", " * ", " */"},
-		CommentStyle{"javadoc", "/**", " * ", " */"},
-		CommentStyle{"doubleslash", "", "// ", ""},
-		CommentStyle{"hash", "", "# ", ""},
-		CommentStyle{"html", "<!--", "  ", "-->"},
-		CommentStyle{"sql", "", "-- ", ""},
-		CommentStyle{"semicolon", "", "; ", ""},
-		CommentStyle{"bat", "", "REM ", ""},
+	    CommentStyle{.name = "slashstar", .open = "/*", .line = " * ", .close = " */"},
+	    CommentStyle{.name = "javadoc", .open = "/**", .line = " * ", .close = " */"},
+	    CommentStyle{.name = "doubleslash", .open = "", .line = "// ", .close = ""},
+	    CommentStyle{.name = "hash", .open = "", .line = "# ", .close = ""},
+	    CommentStyle{.name = "html", .open = "<!--", .line = "  ", .close = "-->"},
+	    CommentStyle{.name = "sql", .open = "", .line = "-- ", .close = ""},
+	    CommentStyle{.name = "semicolon", .open = "", .line = "; ", .close = ""},
+	    CommentStyle{.name = "bat", .open = "", .line = "REM ", .close = ""},
 	};
 	return styles;
 }
 
 bool isBuiltinCommentStyle(std::string_view name) {
 	const auto& styles = builtinCommentStyles();
-	return std::any_of(styles.begin(), styles.end(), [name](const CommentStyle& style) {
-		return style.name == name;
-	});
+	return std::ranges::any_of(styles, [name](const CommentStyle& style) { return style.name == name; });
 }
 
 StyleRegistry StyleRegistry::withDefaults() {
@@ -71,42 +69,35 @@ StyleRegistry StyleRegistry::withDefaults() {
 		registry.definitions.insert_or_assign(builtin.name, builtin);
 	}
 
-	const auto registerBuiltinExts = [&](std::initializer_list<std::string_view> exts,
-										 std::string primary,
-										 std::vector<std::string> accept) {
+	const auto registerBuiltinExts = [&](std::initializer_list<std::string_view> exts, const std::string& primary,
+	                                     const std::vector<std::string>& accept) {
 		for (const std::string_view ext : exts) {
-			registry.builtinExtensions.insert_or_assign(std::string{ext}, MappingEntry{primary, accept});
+			registry.builtinExtensions.insert_or_assign(std::string{ext},
+			                                            MappingEntry{.primaryName = primary, .acceptNames = accept});
 		}
 	};
 
-	const auto registerBuiltinFiles = [&](std::initializer_list<std::string_view> files,
-										  std::string primary,
-										  std::vector<std::string> accept) {
+	const auto registerBuiltinFiles = [&](std::initializer_list<std::string_view> files, const std::string& primary,
+	                                      const std::vector<std::string>& accept) {
 		for (const std::string_view file : files) {
-			registry.builtinFilenames.insert_or_assign(std::string{file}, MappingEntry{primary, accept});
+			registry.builtinFilenames.insert_or_assign(std::string{file},
+			                                           MappingEntry{.primaryName = primary, .acceptNames = accept});
 		}
 	};
 
 	// C-family defaults: slashstar primary, accepting slashstar, javadoc, doubleslash
-	registerBuiltinExts(
-		{"c",      "h",     "cc",    "hh",   "cpp",  "hpp",  "cxx",   "hxx",    "ixx",  "cppm", "cs",
-		 "java",   "js",    "jsx",   "mjs",  "cjs",  "ts",   "tsx",   "mts",    "cts",  "php",  "go",
-		 "rs",     "swift", "kt",    "kts",  "scala", "css", "scss",  "less",   "dart", "groovy",
-		 "gradle", "proto"},
-		"slashstar",
-		{"slashstar", "javadoc", "doubleslash"});
+	registerBuiltinExts({"c",  "h",   "cc",    "hh",  "cpp",  "hpp",  "cxx",  "hxx",    "ixx",    "cppm", "cs", "java",
+	                     "js", "jsx", "mjs",   "cjs", "ts",   "tsx",  "mts",  "cts",    "php",    "go",   "rs", "swift",
+	                     "kt", "kts", "scala", "css", "scss", "less", "dart", "groovy", "gradle", "proto"},
+	                    "slashstar", {"slashstar", "javadoc", "doubleslash"});
 
 	// Hash-family defaults
-	registerBuiltinExts(
-		{"py", "pyi", "sh", "bash", "zsh", "ksh", "rb", "pl", "pm", "r", "yaml", "yml", "toml", "cmake", "mk", "ps1",
-		 "psm1", "psd1", "tf", "tfvars", "dockerfile"},
-		"hash",
-		{"hash"});
-	registerBuiltinFiles(
-		{"Makefile", "GNUmakefile", "Dockerfile", "Containerfile", "CMakeLists.txt", "Jenkinsfile", "Vagrantfile",
-		 "Rakefile", "Gemfile"},
-		"hash",
-		{"hash"});
+	registerBuiltinExts({"py",  "pyi",  "sh",    "bash", "zsh", "ksh",  "rb",   "pl", "pm",     "r",         "yaml",
+	                     "yml", "toml", "cmake", "mk",   "ps1", "psm1", "psd1", "tf", "tfvars", "dockerfile"},
+	                    "hash", {"hash"});
+	registerBuiltinFiles({"Makefile", "GNUmakefile", "Dockerfile", "Containerfile", "CMakeLists.txt", "Jenkinsfile",
+	                      "Vagrantfile", "Rakefile", "Gemfile"},
+	                     "hash", {"hash"});
 
 	// Markup defaults
 	registerBuiltinExts({"html", "htm", "xml", "xhtml", "xsd", "xsl", "xslt", "vue", "svelte"}, "html", {"html"});
@@ -128,17 +119,15 @@ void StyleRegistry::registerCustomStyle(CommentStyle style) {
 	definitions.insert_or_assign(std::move(name), std::move(style));
 }
 
-void StyleRegistry::addRule(std::span<const std::string> extensions,
-							std::span<const std::string> filenames,
-							std::string primaryStyle,
-							std::vector<std::string> acceptStyles) {
+void StyleRegistry::addRule(std::span<const std::string> extensions, std::span<const std::string> filenames,
+                            std::string primaryStyle, std::vector<std::string> acceptStyles) {
 	if (acceptStyles.empty()) {
 		acceptStyles.push_back(primaryStyle);
-	} else if (std::find(acceptStyles.begin(), acceptStyles.end(), primaryStyle) == acceptStyles.end()) {
+	} else if (std::ranges::find(acceptStyles, primaryStyle) == acceptStyles.end()) {
 		acceptStyles.insert(acceptStyles.begin(), primaryStyle);
 	}
 
-	const MappingEntry entry{std::move(primaryStyle), std::move(acceptStyles)};
+	const MappingEntry entry{.primaryName = std::move(primaryStyle), .acceptNames = std::move(acceptStyles)};
 	for (const std::string& filename : filenames) {
 		userFilenames.try_emplace(filename, entry);
 	}
@@ -166,10 +155,8 @@ std::optional<ResolvedStyle> StyleRegistry::buildResolvedStyle(const MappingEntr
 
 	for (const std::string& name : entry.acceptNames) {
 		if (auto def = findStyleDefinition(name); def.has_value()) {
-			const bool alreadyAdded = std::any_of(
-				resolved.accept.begin(), resolved.accept.end(), [&def](const CommentStyle& existing) {
-					return existing.name == def->name;
-				});
+			const bool alreadyAdded = std::ranges::any_of(
+			    resolved.accept, [&def](const CommentStyle& existing) { return existing.name == def->name; });
 			if (!alreadyAdded) {
 				resolved.accept.push_back(std::move(*def));
 			}
@@ -177,10 +164,8 @@ std::optional<ResolvedStyle> StyleRegistry::buildResolvedStyle(const MappingEntr
 	}
 
 	// Ensure primary is always present in accept.
-	const bool hasPrimary = std::any_of(
-		resolved.accept.begin(), resolved.accept.end(), [&resolved](const CommentStyle& existing) {
-			return existing.name == resolved.primary.name;
-		});
+	const bool hasPrimary = std::ranges::any_of(
+	    resolved.accept, [&resolved](const CommentStyle& existing) { return existing.name == resolved.primary.name; });
 	if (!hasPrimary) {
 		resolved.accept.insert(resolved.accept.begin(), resolved.primary);
 	}

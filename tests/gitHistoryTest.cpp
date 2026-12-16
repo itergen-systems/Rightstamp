@@ -2,9 +2,8 @@
 #include "git/processRunner.hpp"
 #include "git/yearResolver.hpp"
 
-#include <catch2/catch_test_macros.hpp>
-
 #include <algorithm>
+#include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -46,8 +45,7 @@ struct TempGitRepo {
 		out.write(content.data(), static_cast<std::streamsize>(content.size()));
 	}
 
-	void runGitOk(std::vector<std::string> gitArgs,
-				  std::vector<std::pair<std::string, std::string>> env = {}) const {
+	void runGitOk(std::vector<std::string> gitArgs, std::vector<std::pair<std::string, std::string>> env = {}) const {
 		std::vector<std::string> fullArgs;
 		fullArgs.emplace_back("git");
 		for (std::string& a : gitArgs) {
@@ -62,19 +60,17 @@ struct TempGitRepo {
 		}
 	}
 
-	void commitAs(std::string_view message,
-				  std::string_view authorName,
-				  std::string_view authorEmail,
-				  std::string_view isoDate) const {
+	void commitAs(std::string_view message, std::string_view authorName, std::string_view authorEmail,
+	              std::string_view isoDate) const {
 		runGitOk({"commit", "--no-gpg-sign", "-m", std::string{message}},
-				 {
-					 {"GIT_AUTHOR_NAME", std::string{authorName}},
-					 {"GIT_AUTHOR_EMAIL", std::string{authorEmail}},
-					 {"GIT_AUTHOR_DATE", std::string{isoDate}},
-					 {"GIT_COMMITTER_NAME", std::string{authorName}},
-					 {"GIT_COMMITTER_EMAIL", std::string{authorEmail}},
-					 {"GIT_COMMITTER_DATE", std::string{isoDate}},
-				 });
+		         {
+		             {"GIT_AUTHOR_NAME", std::string{authorName}},
+		             {"GIT_AUTHOR_EMAIL", std::string{authorEmail}},
+		             {"GIT_AUTHOR_DATE", std::string{isoDate}},
+		             {"GIT_COMMITTER_NAME", std::string{authorName}},
+		             {"GIT_COMMITTER_EMAIL", std::string{authorEmail}},
+		             {"GIT_COMMITTER_DATE", std::string{isoDate}},
+		         });
 	}
 };
 
@@ -110,17 +106,16 @@ TEST_CASE("GitCliHistoryProvider handles brand-new unborn repository gracefully"
 }
 
 TEST_CASE("GitCliHistoryProvider tracks rename chains, staged renames, dirty files, and bulk preload",
-		  "[git][integration]") {
+          "[git][integration]") {
 	const TempGitRepo repo{"renames_and_preload"};
 
 	// 2022: initial multi-line file created by Alice (enough unchanged lines for git rename detection)
-	const std::string baseBody =
-		"namespace sample {\n"
-		"int alpha() { return 10; }\n"
-		"int beta() { return 20; }\n"
-		"int gamma() { return 30; }\n"
-		"int delta() { return 40; }\n"
-		"int epsilon() { return 50; }\n";
+	const std::string baseBody = "namespace sample {\n"
+	                             "int alpha() { return 10; }\n"
+	                             "int beta() { return 20; }\n"
+	                             "int gamma() { return 30; }\n"
+	                             "int delta() { return 40; }\n"
+	                             "int epsilon() { return 50; }\n";
 	repo.writeFile("src/old name.cpp", baseBody + "int v() { return 1; }\n}\n");
 	repo.runGitOk({"add", "src/old name.cpp"});
 	repo.commitAs("initial", "Alice", "alice@example.com", "2022-05-10T12:00:00+00:00");
@@ -227,7 +222,7 @@ TEST_CASE("GitCliHistoryProvider tracks rename chains, staged renames, dirty fil
 }
 
 TEST_CASE("GitCliHistoryProvider detects shallow clones and respects .gitignore when listing files",
-		  "[git][integration]") {
+          "[git][integration]") {
 	const TempGitRepo repo{"shallow_and_ignore"};
 	repo.writeFile(".gitignore", "ignored.cpp\n");
 	repo.writeFile("a.cpp", "int a() { return 1; }\n");
@@ -257,8 +252,8 @@ TEST_CASE("GitCliHistoryProvider detects shallow clones and respects .gitignore 
 	REQUIRE(std::find(unignored.value().begin(), unignored.value().end(), "ignored.cpp") != unignored.value().end());
 
 	// Mark HEAD as a shallow boundary commit (the exact mechanism `git clone --depth 1` uses)
-	const auto headOidRes = rightstamp::git::runProcess(
-		rightstamp::git::ProcessRequest{{"git", "rev-parse", "HEAD"}, repo.path, {}});
+	const auto headOidRes =
+	    rightstamp::git::runProcess(rightstamp::git::ProcessRequest{{"git", "rev-parse", "HEAD"}, repo.path, {}});
 	REQUIRE(headOidRes.hasValue());
 	REQUIRE(headOidRes.value().exitCode == 0);
 	repo.writeFile(".git/shallow", headOidRes.value().stdoutData);

@@ -6,9 +6,8 @@
 
 namespace rightstamp::util {
 
-template <typename T, typename E>
-class Result {
-public:
+template <typename T, typename E> class Result {
+  public:
 	[[nodiscard]] static Result ok(T value) {
 		return Result{std::in_place_index<0>, std::move(value)};
 	}
@@ -49,23 +48,21 @@ public:
 		return std::get<1>(std::move(storage));
 	}
 
-	template <typename U>
-	[[nodiscard]] T valueOr(U&& defaultValue) const& {
+	template <typename U> [[nodiscard]] T valueOr(U&& defaultValue) const& {
 		if (hasValue()) {
 			return value();
 		}
 		return static_cast<T>(std::forward<U>(defaultValue));
 	}
 
-	template <typename U>
-	[[nodiscard]] T valueOr(U&& defaultValue) && {
+	template <typename U> [[nodiscard]] T valueOr(U&& defaultValue) && {
 		if (hasValue()) {
 			return std::move(*this).value();
 		}
 		return static_cast<T>(std::forward<U>(defaultValue));
 	}
 
-private:
+  private:
 	template <std::size_t Index, typename Arg>
 	explicit Result(std::in_place_index_t<Index> tag, Arg&& arg) : storage(tag, std::forward<Arg>(arg)) {}
 

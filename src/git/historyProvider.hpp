@@ -17,7 +17,7 @@ struct FileHistory {
 };
 
 class HistoryProvider {
-public:
+  public:
 	virtual ~HistoryProvider() = default;
 
 	HistoryProvider(const HistoryProvider&) = delete;
@@ -25,8 +25,8 @@ public:
 	HistoryProvider(HistoryProvider&&) = delete;
 	HistoryProvider& operator=(HistoryProvider&&) = delete;
 
-	[[nodiscard]] virtual util::Result<FileHistory, std::string> fileHistory(
-		std::string_view repoRelativePath) const = 0;
+	[[nodiscard]] virtual util::Result<FileHistory, std::string>
+	fileHistory(std::string_view repoRelativePath) const = 0;
 
 	[[nodiscard]] virtual util::Result<bool, std::string> isShallowRepository() const = 0;
 
@@ -37,7 +37,7 @@ public:
 		return util::Result<bool, std::string>::ok(true);
 	}
 
-protected:
+  protected:
 	HistoryProvider() = default;
 };
 

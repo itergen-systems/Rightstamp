@@ -27,7 +27,8 @@ style::StyleRegistry buildStyleRegistry(const Config& config) {
 	style::StyleRegistry registry = style::StyleRegistry::withDefaults();
 
 	for (const auto& [name, custom] : config.commentStyles) {
-		registry.registerCustomStyle(style::CommentStyle{custom.name, custom.open, custom.line, custom.close});
+		registry.registerCustomStyle(
+		    style::CommentStyle{.name = custom.name, .open = custom.open, .line = custom.line, .close = custom.close});
 	}
 
 	for (const StyleRule& rule : config.styles) {

@@ -33,8 +33,7 @@ struct ExtractedComment {
 
 /// Attempts to extract a standalone leading comment block beginning at startOffset
 /// using any of the accepted comment styles (longer block openers are tried first).
-[[nodiscard]] std::optional<ExtractedComment> extractLeadingComment(std::string_view text,
-																	std::size_t startOffset,
-																	std::span<const CommentStyle> acceptedStyles);
+[[nodiscard]] std::optional<ExtractedComment> extractLeadingComment(std::string_view text, std::size_t startOffset,
+                                                                    std::span<const CommentStyle> acceptedStyles);
 
 } // namespace rightstamp::style

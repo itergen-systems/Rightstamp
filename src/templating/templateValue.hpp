@@ -12,7 +12,7 @@
 namespace rightstamp::templating {
 
 class TemplateValue {
-public:
+  public:
 	using Storage = std::variant<std::monostate, std::string, bool, std::int64_t, std::vector<std::string>>;
 
 	TemplateValue() = default;
@@ -77,7 +77,7 @@ public:
 	/// Returns -1, 0, or 1 if comparable; std::nullopt if types cannot be ordered.
 	[[nodiscard]] std::optional<int> compare(const TemplateValue& other) const noexcept;
 
-private:
+  private:
 	Storage storage;
 };
 

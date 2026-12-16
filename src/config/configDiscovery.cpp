@@ -52,9 +52,8 @@ std::optional<std::filesystem::path> findGitRoot(const std::filesystem::path& st
 	return std::nullopt;
 }
 
-util::Result<DiscoveredConfig, std::string> discoverConfig(
-	const std::filesystem::path& startDir,
-	const std::optional<std::filesystem::path>& explicitConfigPath) {
+util::Result<DiscoveredConfig, std::string>
+discoverConfig(const std::filesystem::path& startDir, const std::optional<std::filesystem::path>& explicitConfigPath) {
 	if (explicitConfigPath.has_value()) {
 		std::filesystem::path candidate = *explicitConfigPath;
 		if (candidate.is_relative()) {
@@ -64,12 +63,13 @@ util::Result<DiscoveredConfig, std::string> discoverConfig(
 
 		if (!isRegularFile(candidate)) {
 			return util::Result<DiscoveredConfig, std::string>::err("config file not found: '" + candidate.string() +
-																	"'");
+			                                                        "'");
 		}
 
 		const std::filesystem::path configDir = candidate.parent_path();
 		const std::filesystem::path rootDir = findGitRoot(configDir).value_or(configDir);
-		return util::Result<DiscoveredConfig, std::string>::ok(DiscoveredConfig{candidate, rootDir});
+		return util::Result<DiscoveredConfig, std::string>::ok(
+		    DiscoveredConfig{.configPath = candidate, .rootDir = rootDir});
 	}
 
 	const std::filesystem::path normalizedStart = resolveDirectory(startDir);
@@ -78,12 +78,13 @@ util::Result<DiscoveredConfig, std::string> discoverConfig(
 	for (const std::string_view filename : defaultConfigFilenames) {
 		const std::filesystem::path candidate = searchDir / filename;
 		if (isRegularFile(candidate)) {
-			return util::Result<DiscoveredConfig, std::string>::ok(DiscoveredConfig{candidate, searchDir});
+			return util::Result<DiscoveredConfig, std::string>::ok(
+			    DiscoveredConfig{.configPath = candidate, .rootDir = searchDir});
 		}
 	}
 
-	return util::Result<DiscoveredConfig, std::string>::err(
-		"no rightstamp.toml or .rightstamp.toml found in '" + searchDir.string() + "'");
+	return util::Result<DiscoveredConfig, std::string>::err("no rightstamp.toml or .rightstamp.toml found in '" +
+	                                                        searchDir.string() + "'");
 }
 
 } // namespace rightstamp::config

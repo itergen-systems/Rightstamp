@@ -13,7 +13,7 @@ class RE2;
 namespace rightstamp::util {
 
 class RegexPattern {
-public:
+  public:
 	[[nodiscard]] static Result<RegexPattern, std::string> compile(std::string_view pattern);
 
 	[[nodiscard]] bool matches(std::string_view text) const;
@@ -22,7 +22,7 @@ public:
 		return raw;
 	}
 
-private:
+  private:
 	RegexPattern(std::string rawPatternText, std::shared_ptr<const re2::RE2> compiledRegex);
 
 	std::string raw;

@@ -21,12 +21,12 @@ struct TemplateError {
 struct CompiledProgram;
 
 class Template {
-public:
+  public:
 	[[nodiscard]] static util::Result<Template, TemplateError> parse(std::string_view source);
 
 	[[nodiscard]] util::Result<std::string, TemplateError> render(const TemplateContext& context) const;
 
-private:
+  private:
 	explicit Template(std::shared_ptr<const CompiledProgram> compiledProgram);
 
 	std::shared_ptr<const CompiledProgram> program;

@@ -3,6 +3,7 @@
 #include "style/styleRegistry.hpp"
 #include "util/regexPattern.hpp"
 
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -10,7 +11,7 @@
 
 namespace rightstamp::document {
 
-enum class DocumentStatus {
+enum class DocumentStatus : std::uint8_t {
 	Unchanged,
 	Updated,
 	SkippedBinary,
@@ -35,7 +36,7 @@ struct DocumentResult {
 /// preambles) matching any style in acceptedStyles, or std::nullopt if none exists
 /// (or if the content is binary or whitespace-only).
 [[nodiscard]] std::optional<std::string> extractOriginalComment(std::string_view content,
-																std::span<const style::CommentStyle> acceptedStyles);
+                                                                std::span<const style::CommentStyle> acceptedStyles);
 
 /// Processes a single file's in-memory text: preserves BOM/line endings and preambles,
 /// detects and replaces outdated/legacy headers, leaves third-party licences untouched,
