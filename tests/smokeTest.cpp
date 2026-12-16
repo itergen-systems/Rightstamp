@@ -4,7 +4,6 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
-#include <filesystem>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -14,14 +13,23 @@ namespace {
 
 class StubHistoryProvider final : public rightstamp::git::HistoryProvider {
 public:
-	explicit StubHistoryProvider(std::optional<int> year) : commitYear(year) {}
+	explicit StubHistoryProvider(rightstamp::git::FileHistory fileHist) : stubHistory(std::move(fileHist)) {}
 
-	[[nodiscard]] std::optional<int> firstCommitYear(const std::filesystem::path& /*filePath*/) const override {
-		return commitYear;
+	[[nodiscard]] rightstamp::util::Result<rightstamp::git::FileHistory, std::string> fileHistory(
+		std::string_view /*repoRelativePath*/) const override {
+		return rightstamp::util::Result<rightstamp::git::FileHistory, std::string>::ok(stubHistory);
+	}
+
+	[[nodiscard]] rightstamp::util::Result<bool, std::string> isShallowRepository() const override {
+		return rightstamp::util::Result<bool, std::string>::ok(false);
+	}
+
+	[[nodiscard]] std::optional<std::string> currentUserName() const override {
+		return std::string{"Test User"};
 	}
 
 private:
-	std::optional<int> commitYear;
+	rightstamp::git::FileHistory stubHistory;
 };
 
 } // namespace
@@ -54,9 +62,15 @@ TEST_CASE("rightstamp CLI prints version and help", "[app]") {
 }
 
 TEST_CASE("HistoryProvider interface supports swappable implementations", "[git]") {
-	const StubHistoryProvider tracked{2023};
-	const StubHistoryProvider untracked{std::nullopt};
+	const StubHistoryProvider tracked{rightstamp::git::FileHistory{2023, 2025, {"Alice"}, false}};
+	const StubHistoryProvider untracked{rightstamp::git::FileHistory{std::nullopt, std::nullopt, {}, true}};
 
-	REQUIRE(tracked.firstCommitYear("src/main.cpp") == 2023);
-	REQUIRE_FALSE(untracked.firstCommitYear("new_file.cpp").has_value());
+	const auto trackedRes = tracked.fileHistory("src/main.cpp");
+	REQUIRE(trackedRes.hasValue());
+	REQUIRE(trackedRes.value().firstCommitYear == 2023);
+	REQUIRE(trackedRes.value().lastCommitYear == 2025);
+
+	const auto untrackedRes = untracked.fileHistory("new_file.cpp");
+	REQUIRE(untrackedRes.hasValue());
+	REQUIRE_FALSE(untrackedRes.value().firstCommitYear.has_value());
 }

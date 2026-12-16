@@ -46,6 +46,14 @@ rightstamp_add_test_suite(rightstamp_templating_tests
 		rightstamp::templating
 )
 
+rightstamp_add_test_suite(rightstamp_git_tests
+	SOURCES
+		gitHistoryTest.cpp
+		yearResolverTest.cpp
+	LIBS
+		rightstamp::git
+)
+
 rightstamp_add_test_suite(rightstamp_app_tests
 	SOURCES
 		smokeTest.cpp
