@@ -325,16 +325,24 @@ util::Result<PipelineSummary, std::string> runPipeline(const config::Config& con
 		const util::PropertyMap mergedProps = scopeResolver.effectiveProps(license);
 		const git::FileHistory& history = historyRes.value();
 		const std::vector<std::string> authors = git::resolveAuthors(history, currentUser);
+		const std::optional<std::string> originalComment =
+			document::extractOriginalComment(contentRes.value(), resolvedStyle->accept);
 
 		const auto evaluateWithMode =
 			[&](git::YearMode yearMode) -> util::Result<document::DocumentResult, std::string> {
 			const git::YearRange years = git::resolveYears(history, currentYear, yearMode);
 
 			templating::BuiltinVars builtins;
-			builtins.years = years.formatted;
 			builtins.startYear = years.startYear;
 			builtins.endYear = years.endYear;
 			builtins.currentYear = currentYear;
+			if (history.firstCommitYear.has_value()) {
+				builtins.firstCommitYear = *history.firstCommitYear;
+			}
+			if (history.lastCommitYear.has_value()) {
+				builtins.lastCommitYear = *history.lastCommitYear;
+			}
+			builtins.originalComment = originalComment;
 			builtins.repoRelativePath = relPath;
 			builtins.licenseName = license.name;
 			builtins.repoName = repoName;

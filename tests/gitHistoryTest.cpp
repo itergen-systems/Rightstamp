@@ -4,6 +4,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -99,7 +100,8 @@ TEST_CASE("GitCliHistoryProvider handles brand-new unborn repository gracefully"
 	REQUIRE(hist.value().hasLocalChanges);
 
 	const auto years = rightstamp::git::resolveYears(hist.value(), 2026);
-	REQUIRE(years.formatted == "2026");
+	REQUIRE(years.startYear == 2026);
+	REQUIRE(years.endYear == 2026);
 
 	const auto authors = rightstamp::git::resolveAuthors(hist.value(), provider.currentUserName());
 	REQUIRE(authors == std::vector<std::string>{"Test User"});
@@ -153,20 +155,26 @@ TEST_CASE("GitCliHistoryProvider tracks rename chains, staged renames, dirty fil
 		REQUIRE(moved.value().lastCommitYear == 2025);
 		REQUIRE(moved.value().hasLocalChanges);
 		REQUIRE(moved.value().authors == std::vector<std::string>{"Alice", "Bob", "Charlie"});
-		REQUIRE(rightstamp::git::resolveYears(moved.value(), 2026).formatted == "2022-2026");
+		const auto movedRange = rightstamp::git::resolveYears(moved.value(), 2026);
+		REQUIRE(movedRange.startYear == 2022);
+		REQUIRE(movedRange.endYear == 2026);
 
 		const auto clean = provider.fileHistory("src/clean.cpp");
 		REQUIRE(clean.hasValue());
 		REQUIRE(clean.value().firstCommitYear == 2023);
 		REQUIRE(clean.value().lastCommitYear == 2023);
 		REQUIRE_FALSE(clean.value().hasLocalChanges);
-		REQUIRE(rightstamp::git::resolveYears(clean.value(), 2026).formatted == "2023");
+		const auto cleanRange = rightstamp::git::resolveYears(clean.value(), 2026);
+		REQUIRE(cleanRange.startYear == 2023);
+		REQUIRE(cleanRange.endYear == 2023);
 
 		const auto untracked = provider.fileHistory("src/untracked.cpp");
 		REQUIRE(untracked.hasValue());
 		REQUIRE_FALSE(untracked.value().firstCommitYear.has_value());
 		REQUIRE(untracked.value().hasLocalChanges);
-		REQUIRE(rightstamp::git::resolveYears(untracked.value(), 2026).formatted == "2026");
+		const auto untrackedRange = rightstamp::git::resolveYears(untracked.value(), 2026);
+		REQUIRE(untrackedRange.startYear == 2026);
+		REQUIRE(untrackedRange.endYear == 2026);
 	}
 
 	SECTION("single-pass bulk preloadAll matches per-file rename history") {

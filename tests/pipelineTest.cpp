@@ -91,7 +91,7 @@ owner = "Itergen Systems Ltd."
 [[license]]
 name = "proprietary"
 includes = ["**/*"]
-text = "Copyright (c) {{ years }} {{ props.owner }}"
+text = "Copyright (c) {{ startYear }}{% if endYear > startYear %}-{{ endYear }}{% endif %} {{ props.owner }}"
 )toml";
 	auto loaded = rightstamp::config::loadConfigFromString(tomlText);
 	REQUIRE(loaded.hasValue());

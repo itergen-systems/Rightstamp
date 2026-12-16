@@ -291,3 +291,26 @@ TEST_CASE("processDocument preserves BOM/CRLF and skips binary, empty, and unsup
 				DocumentStatus::SkippedUnsupported);
 	}
 }
+
+TEST_CASE("extractOriginalComment extracts leading comment after BOM and preambles", "[document][processor]") {
+	const auto style = cFamilyStyle();
+
+	SECTION("extracts stripped text after <?php preamble") {
+		constexpr std::string_view php =
+			"<?php\n"
+			"/**\n"
+			" * Copyright (c) 2018-2024 Acme.\n"
+			" */\n"
+			"namespace App;\n";
+		const auto comment = rightstamp::document::extractOriginalComment(php, style.accept);
+		REQUIRE(comment.has_value());
+		REQUIRE(*comment == "Copyright (c) 2018-2024 Acme.");
+	}
+
+	SECTION("returns nullopt when no leading comment exists or content is binary/empty") {
+		REQUIRE_FALSE(rightstamp::document::extractOriginalComment("int x = 1;\n", style.accept).has_value());
+		REQUIRE_FALSE(rightstamp::document::extractOriginalComment("   \n", style.accept).has_value());
+		const std::string bin{"abc\0def", 7};
+		REQUIRE_FALSE(rightstamp::document::extractOriginalComment(bin, style.accept).has_value());
+	}
+}

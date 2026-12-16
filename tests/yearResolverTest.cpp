@@ -12,12 +12,11 @@ using rightstamp::git::resolveYears;
 using rightstamp::git::YearMode;
 
 TEST_CASE("resolveYears handles single years, ranges, dirty edits, CI stability, and migrations", "[git][years]") {
-	SECTION("new untracked file gets current year collapsed to single year") {
+	SECTION("new untracked file gets current year for both start and end") {
 		const FileHistory untracked{std::nullopt, std::nullopt, {}, true};
 		const auto range = resolveYears(untracked, 2026, YearMode::CheckOrClean);
 		REQUIRE(range.startYear == 2026);
 		REQUIRE(range.endYear == 2026);
-		REQUIRE(range.formatted == "2026");
 	}
 
 	SECTION("tracked file edited and staged today gets first-current with no commit lag") {
@@ -25,7 +24,6 @@ TEST_CASE("resolveYears handles single years, ranges, dirty edits, CI stability,
 		const auto range = resolveYears(staged, 2026, YearMode::CheckOrClean);
 		REQUIRE(range.startYear == 2023);
 		REQUIRE(range.endYear == 2026);
-		REQUIRE(range.formatted == "2023-2026");
 	}
 
 	SECTION("clean tracked file in CI stays stable across future calendar years") {
@@ -33,10 +31,10 @@ TEST_CASE("resolveYears handles single years, ranges, dirty edits, CI stability,
 		const auto in2026 = resolveYears(clean, 2026, YearMode::CheckOrClean);
 		REQUIRE(in2026.startYear == 2023);
 		REQUIRE(in2026.endYear == 2025);
-		REQUIRE(in2026.formatted == "2023-2025");
 
 		const auto in2028 = resolveYears(clean, 2028, YearMode::CheckOrClean);
-		REQUIRE(in2028.formatted == "2023-2025");
+		REQUIRE(in2028.startYear == 2023);
+		REQUIRE(in2028.endYear == 2025);
 	}
 
 	SECTION("clean tracked file written during migration bumps endYear to currentYear") {
@@ -44,13 +42,13 @@ TEST_CASE("resolveYears handles single years, ranges, dirty edits, CI stability,
 		const auto migrated = resolveYears(clean, 2026, YearMode::ForceCurrentOnWrite);
 		REQUIRE(migrated.startYear == 2023);
 		REQUIRE(migrated.endYear == 2026);
-		REQUIRE(migrated.formatted == "2023-2026");
 	}
 
-	SECTION("same first and end year collapses to single year") {
+	SECTION("same first and end year produces equal startYear and endYear") {
 		const FileHistory sameYear{2026, 2026, {"Alice"}, false};
 		const auto range = resolveYears(sameYear, 2026, YearMode::CheckOrClean);
-		REQUIRE(range.formatted == "2026");
+		REQUIRE(range.startYear == 2026);
+		REQUIRE(range.endYear == 2026);
 	}
 
 	SECTION("clamps endYear >= startYear if clock is behind backdated commit") {
@@ -58,7 +56,6 @@ TEST_CASE("resolveYears handles single years, ranges, dirty edits, CI stability,
 		const auto range = resolveYears(future, 2026, YearMode::CheckOrClean);
 		REQUIRE(range.startYear == 2027);
 		REQUIRE(range.endYear == 2027);
-		REQUIRE(range.formatted == "2027");
 	}
 }
 

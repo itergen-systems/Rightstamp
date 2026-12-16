@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -13,10 +14,12 @@
 namespace rightstamp::templating {
 
 struct BuiltinVars {
-	std::string years;
 	std::int64_t startYear = 0;
 	std::int64_t endYear = 0;
 	std::int64_t currentYear = 0;
+	std::optional<std::int64_t> firstCommitYear;
+	std::optional<std::int64_t> lastCommitYear;
+	std::optional<std::string> originalComment;
 	std::string repoRelativePath;
 	std::string licenseName;
 	std::string repoName;

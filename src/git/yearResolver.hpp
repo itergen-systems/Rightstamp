@@ -19,13 +19,12 @@ enum class YearMode {
 struct YearRange {
 	int startYear = 0;
 	int endYear = 0;
-	std::string formatted;
 };
 
 /// Returns the current local calendar year from the system clock.
 [[nodiscard]] int systemCurrentYear();
 
-/// Computes the copyright year range from file history, injected currentYear, and mode.
+/// Computes the copyright startYear and endYear from file history, injected currentYear, and mode.
 [[nodiscard]] YearRange resolveYears(const FileHistory& history,
 									 int currentYear,
 									 YearMode mode = YearMode::CheckOrClean);

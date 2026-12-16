@@ -7,6 +7,10 @@ if(RIGHTSTAMP_BUILD_TESTS)
 	list(APPEND VCPKG_MANIFEST_FEATURES "tests")
 endif()
 
+if(VCPKG_TARGET_TRIPLET MATCHES "-static$" AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
+	set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 project(Rightstamp
 	VERSION 0.1.0
 	DESCRIPTION "IDE-agnostic copyright header automation for git repositories"

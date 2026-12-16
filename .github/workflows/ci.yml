@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            release_preset: release
+          - os: macos-latest
+            release_preset: release
+          - os: windows-latest
+            release_preset: release-windows
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure MSVC environment (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build pkg-config
+
+      - name: Install build tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja pkg-config
+
+      - name: Resolve VCPKG_ROOT
+        shell: bash
+        run: |
+          if [ -z "${VCPKG_ROOT:-}" ] && [ -n "${VCPKG_INSTALLATION_ROOT:-}" ]; then
+            echo "VCPKG_ROOT=${VCPKG_INSTALLATION_ROOT}" >> "$GITHUB_ENV"
+          fi
+          echo "VCPKG_BINARY_SOURCES=clear;files,${RUNNER_TEMP}/vcpkg-cache,readwrite" >> "$GITHUB_ENV"
+          mkdir -p "${RUNNER_TEMP}/vcpkg-cache"
+
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-
+
+      - name: Configure (CI preset)
+        run: cmake --preset ci
+
+      - name: Build (CI preset)
+        run: cmake --build --preset ci
+
+      - name: Run test suite
+        run: ctest --preset ci --output-on-failure
+
+      - name: Configure static release binary
+        run: cmake --preset ${{ matrix.release_preset }}
+
+      - name: Build static release binary
+        run: cmake --build --preset ${{ matrix.release_preset }}
+
+      - name: Verify standalone release binary
+        shell: bash
+        run: |
+          bin_dir="build/${{ matrix.release_preset }}/bin"
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            if ls "${bin_dir}"/*.dll >/dev/null 2>&1; then
+              echo "error: unexpected sidecar DLLs found in static release output" >&2
+              ls -la "${bin_dir}"
+              exit 1
+            fi
+            "${bin_dir}/rightstamp.exe" --version
+          else
+            "${bin_dir}/rightstamp" --version
+          fi

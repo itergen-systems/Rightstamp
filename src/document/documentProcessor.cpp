@@ -166,6 +166,30 @@ std::string assembleDocument(bool hasBom,
 
 } // namespace
 
+std::optional<std::string> extractOriginalComment(std::string_view content,
+												  std::span<const style::CommentStyle> acceptedStyles) {
+	if (isBinaryContent(content) || acceptedStyles.empty()) {
+		return std::nullopt;
+	}
+
+	const bool hasBom = content.starts_with(utf8Bom);
+	const std::size_t bomOffset = hasBom ? utf8Bom.size() : 0;
+	if (isWhitespaceOnly(content.substr(bomOffset))) {
+		return std::nullopt;
+	}
+
+	const PreambleSpan preamble = scanPreamble(content, bomOffset);
+	const std::size_t afterPreamble =
+		preamble.hasPreamble() ? skipOneLineEnding(content, preamble.endOffset) : bomOffset;
+	const std::size_t firstContentOffset = skipLeadingBlankLines(content, afterPreamble);
+
+	auto extracted = style::extractLeadingComment(content, firstContentOffset, acceptedStyles);
+	if (!extracted.has_value()) {
+		return std::nullopt;
+	}
+	return std::move(extracted->strippedText);
+}
+
 DocumentResult processDocument(const ProcessRequest& request) {
 	const std::string_view content = request.content;
 

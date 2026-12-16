@@ -271,8 +271,10 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 #else
 
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <optional>
 #include <poll.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -378,17 +380,17 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 	while (stdoutOpen || stderrOpen) {
 		struct pollfd fds[2]{};
 		nfds_t nfds = 0;
-		int stdoutIdx = -1;
-		int stderrIdx = -1;
+		std::optional<std::size_t> stdoutIdx;
+		std::optional<std::size_t> stderrIdx;
 
 		if (stdoutOpen) {
-			stdoutIdx = static_cast<int>(nfds);
+			stdoutIdx = static_cast<std::size_t>(nfds);
 			fds[nfds].fd = stdoutRead.fd;
 			fds[nfds].events = POLLIN;
 			++nfds;
 		}
 		if (stderrOpen) {
-			stderrIdx = static_cast<int>(nfds);
+			stderrIdx = static_cast<std::size_t>(nfds);
 			fds[nfds].fd = stderrRead.fd;
 			fds[nfds].events = POLLIN;
 			++nfds;
@@ -403,7 +405,7 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 		}
 
 		char buffer[4096];
-		if (stdoutIdx >= 0 && (fds[stdoutIdx].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+		if (stdoutIdx.has_value() && (fds[*stdoutIdx].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0) {
 			const ssize_t n = ::read(stdoutRead.fd, buffer, sizeof(buffer));
 			if (n > 0) {
 				stdoutData.append(buffer, static_cast<std::size_t>(n));
@@ -411,7 +413,7 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 				stdoutOpen = false;
 			}
 		}
-		if (stderrIdx >= 0 && (fds[stderrIdx].revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+		if (stderrIdx.has_value() && (fds[*stderrIdx].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0) {
 			const ssize_t n = ::read(stderrRead.fd, buffer, sizeof(buffer));
 			if (n > 0) {
 				stderrData.append(buffer, static_cast<std::size_t>(n));

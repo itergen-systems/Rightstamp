@@ -4,28 +4,143 @@ Rightstamp is a lightweight, IDE-agnostic CLI tool for managing copyright header
 
 ## Overview
 
-- **Single self-contained binary:** No runtime dependencies (no JVM, Python, Node, or Docker). Built to run on Linux, macOS, and Windows (including Git for Windows `sh`).
-- **One config per repository:** Define licence text, file scopes, and comment styles in a single repository config, including multiple licence scopes side by side (for example, proprietary code alongside a bundled open-source module).
-- **Rich variables and templating:** Populate headers dynamically with a wide range of built-in and custom variables, conditionals, filters, fallbacks, and regex matching.
-- **Smart header detection:** Recognises and replaces existing or legacy headers (including JetBrains-generated notices in any comment style) without creating duplicates, and updates existing notices in place.
-- **Language and preamble aware:** Places headers cleanly after shebangs, `<?php` tags, XML declarations, doctypes, and similar preambles, with sensible default comment styles that can be customised per file type.
-- **Plain git hooks and CI:** Works directly with standard git hooks (no hook framework required) and supports both in-place updates on staged files and read-only verification in CI, with idempotent output and script-friendly exit codes.
+- **Single self-contained binary:** No runtime dependencies (no JVM, Python, Node, or Docker). Built in C++20 for Linux, macOS, and Windows (including Git for Windows `sh`).
+- **One config per repository:** Define licence scopes, custom properties, and comment styles in `rightstamp.toml` (or `.rightstamp.toml`), including multiple licence scopes side by side.
+- **Git-backed years:** Exposes `startYear`, `endYear`, `firstCommitYear`, `lastCommitYear`, `currentYear`, and `originalComment` (tracing history through both committed and staged `git mv` renames with zero one-commit lag and CI stability across calendar years) so templates compose the exact year format you want.
+- **Rich templating:** Dynamic `camelCase` built-in variables, `[props]` custom properties, local assignments (`set`), conditionals (`if`/`elif`/`else`), loops (`for`), fallbacks (`default`, `??`), pipe filters (`toInt`, `min`, `max`, etc.), and RE2 regex operations.
+- **Smart header detection:** Replaces outdated headers and JetBrains legacy notices across accepted comment styles without duplicating, preserves third-party licences and ordinary docblocks, and respects file preambles (`#!`, `<?php`, `<?xml`, `<!DOCTYPE`, Python coding comments, Go build tags).
+- **Plain git hooks and CI:** Works directly from `.githooks/pre-commit` with no hook framework required, plus read-only CI verification with shallow-clone detection and script-friendly exit codes.
 
-## Variables and Templating
+## Building from Source
 
-Licence headers are rendered through a templating engine with a rich set of built-in variables (such as owner, project name, licence ID, authors, filename, and git-backed year values) as well as custom properties, conditionals, filters, fallbacks, and regex transformations.
+Requires CMake 3.25+, Ninja, a C++20 compiler (MSVC 2022+, GCC 12+, or Clang 15+), and [vcpkg](https://github.com/microsoft/vcpkg) with `VCPKG_ROOT` set.
 
-Variables are declared using `{{<variable>}}`, for example:
+```sh
+# Debug build with Catch2 test suite
+cmake --preset debug
+cmake --build --preset debug
+ctest --preset debug --output-on-failure
 
-```text
-Copyright (c) {{years}} {{owner}}. All rights reserved.
+# Optimised static single binary (Linux / macOS)
+cmake --preset release
+cmake --build --preset release
+
+# Optimised static single binary (Windows, zero sidecar DLLs)
+cmake --preset release-windows
+cmake --build --preset release-windows
 ```
 
-To include a literal `{{` or `}}` in the rendered header, escape the braces with backslashes (`\{\{` and `\}\}`).
+The built binary is written to `build/<preset>/bin/rightstamp` (or `rightstamp.exe`).
 
-## Status
+## Quick Start
 
-Rightstamp is currently in early development. Installation instructions, configuration reference, CLI usage, and hook examples will be added as the implementation takes shape.
+Create a `rightstamp.toml` in your repository root:
+
+```toml
+excludes = ["vendor/**", "node_modules/**", "rightstamp.toml"]
+
+[git]
+follow_renames = true
+respect_gitignore = true
+
+[props]
+owner = "Itergen Systems Ltd."
+
+[[license]]
+name = "oss-lib"
+includes = ["modules/oss-lib/**"]
+text = """
+Copyright (c) {{ startYear }}{% if endYear > startYear %}-{{ endYear }}{% endif %} {{ props.owner }}
+SPDX-License-Identifier: MIT
+"""
+
+[[license]]
+name = "proprietary"
+includes = ["**/*"]
+text = """
+{% set headerYear = originalComment | regexExtract("Copyright \\(c\\) (\\d{4})", 1) | toInt %}
+{% set creationYear = headerYear ?? startYear %}
+Copyright (c) {{ creationYear }}{% if endYear > creationYear %}-{{ endYear }}{% endif %} {{ props.owner }} All rights reserved.
+"""
+replaces = ['(?i)copyright \(c\) \d{4}(-\d{4})? Legacy Corp']
+
+[[style]]
+extensions = ["php", "js", "ts"]
+style = "slashstar"
+accept = ["slashstar", "javadoc", "doubleslash"]
+```
+
+## CLI Usage
+
+```text
+Usage: rightstamp <command> [options] [-- <paths>...]
+
+Commands:
+  check              Verify copyright headers without modifying files
+  fix                Insert or update copyright headers in place
+
+Options:
+  -c, --config <path>  Path to rightstamp.toml config file
+      --allow-shallow  Allow running in a shallow git clone
+      --dry-run        Preview changes without writing (fix mode only)
+  -q, --quiet          Suppress normal output (errors still print to stderr)
+  -v, --verbose        Show unchanged and skipped files with reasons
+  -h, --help           Show this help message
+  -V, --version        Show the Rightstamp version
+```
+
+### Exit Codes
+
+| Code | Meaning |
+|---|---|
+| `0` | All files compliant (or updated successfully in `fix` mode) |
+| `1` | One or more files need header updates (`check` or `fix --dry-run`) |
+| `2` | Invalid CLI usage, config error, shallow clone, git/template/I/O error |
+
+## Rollout
+
+### Pre-commit Hook (`.githooks/pre-commit`)
+
+Works with plain POSIX `sh` on Linux, macOS, and Git for Windows (passing `--` with zero paths is a clean no-op, so macOS `xargs -0` works safely even without GNU `-r`):
+
+```sh
+#!/bin/sh
+set -e
+git diff --cached --name-only -z --diff-filter=ACMR | xargs -0 rightstamp fix --
+git diff --cached --name-only -z --diff-filter=ACMR | xargs -0 git add --
+```
+
+Enable the hook directory once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+### CI Verification
+
+Always fetch full commit history (`fetch-depth: 0`) so first-commit years and rename chains resolve accurately:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+
+- name: Check copyright headers
+  run: rightstamp check
+```
+
+### Migrating an Existing Repository
+
+1. Add `rightstamp.toml` and `.githooks/pre-commit`.
+2. Preview changes: `rightstamp fix --dry-run`
+3. Apply across the repository: `rightstamp fix`
+4. Review the diff and commit it as a single commit.
+5. Add that commit SHA to `.git-blame-ignore-revs` so `git blame` stays clean.
+
+## Reference Documentation
+
+- [Configuration, Scopes, Comment Styles & Years](docs/configuration.md)
+- [Templating, Built-in Variables & Filters](docs/templating.md)
 
 ## Copyright
 

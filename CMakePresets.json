@@ -30,11 +30,27 @@
     {
       "name": "release",
       "displayName": "Release",
-      "description": "Optimised release build without tests",
+      "description": "Optimised release build without tests (static vcpkg libraries on Linux/macOS)",
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "RIGHTSTAMP_BUILD_TESTS": "OFF"
+      }
+    },
+    {
+      "name": "release-windows",
+      "displayName": "Release (Windows Static)",
+      "description": "Single self-contained static Windows binary (zero sidecar DLLs)",
+      "inherits": "release",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "VCPKG_TARGET_TRIPLET": "x64-windows-static",
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded",
+        "VCPKG_APPLOCAL_DEPS": "OFF"
       }
     },
     {
@@ -58,6 +74,10 @@
     {
       "name": "release",
       "configurePreset": "release"
+    },
+    {
+      "name": "release-windows",
+      "configurePreset": "release-windows"
     },
     {
       "name": "ci",

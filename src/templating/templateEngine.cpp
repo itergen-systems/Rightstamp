@@ -9,6 +9,8 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -114,9 +116,14 @@ struct ForNode {
 	std::vector<NodePtr> body;
 };
 
+struct SetNode {
+	std::string varName;
+	ExprPtr value;
+};
+
 struct Node {
 	SourceLoc loc;
-	std::variant<TextNode, OutputNode, IfNode, ForNode> kind;
+	std::variant<TextNode, OutputNode, IfNode, ForNode, SetNode> kind;
 };
 
 } // namespace
@@ -290,6 +297,13 @@ bool isWhitespaceChar(char ch) {
 }
 
 void applyWhitespaceTrimming(std::vector<Chunk>& chunks) {
+	// Track whether a text chunk begins at column 0 of a line (chunk 0, or immediately after
+	// a preceding standalone statement whose trailing newline was stripped).
+	std::vector<bool> startsAtLineStart(chunks.size(), false);
+	if (!chunks.empty()) {
+		startsAtLineStart[0] = true;
+	}
+
 	// 1. Automatic standalone control-flow line stripping for `{% ... %}`
 	for (std::size_t i = 0; i < chunks.size(); ++i) {
 		if (chunks[i].kind != ChunkKind::Statement) {
@@ -304,8 +318,7 @@ void applyWhitespaceTrimming(std::vector<Chunk>& chunks) {
 			const std::string& prev = chunks[i - 1].content;
 			const std::size_t lastLf = prev.rfind('\n');
 			const std::size_t checkStart = (lastLf == std::string::npos) ? 0 : (lastLf + 1);
-			// Only treat start-of-string as line start if this text chunk actually starts the template
-			if (lastLf != std::string::npos || i - 1 == 0) {
+			if (lastLf != std::string::npos || startsAtLineStart[i - 1]) {
 				leftStandalone = true;
 				for (std::size_t k = checkStart; k < prev.size(); ++k) {
 					if (!isHorizontalSpace(prev[k])) {
@@ -345,6 +358,7 @@ void applyWhitespaceTrimming(std::vector<Chunk>& chunks) {
 			}
 			if (i + 1 < chunks.size() && chunks[i + 1].kind == ChunkKind::Text) {
 				chunks[i + 1].content.erase(0, rightSkipCount);
+				startsAtLineStart[i + 1] = true;
 			}
 		}
 	}
@@ -389,6 +403,7 @@ enum class TokenKind {
 	KwFor,
 	KwIn,
 	KwEndfor,
+	KwSet,
 	KwAnd,
 	KwOr,
 	KwNot,
@@ -401,6 +416,7 @@ enum class TokenKind {
 	RBracket,
 	Pipe,
 	Minus,
+	Equal,
 	QuestionQuestion,
 	EqualEqual,
 	BangEqual,
@@ -542,6 +558,8 @@ util::Result<std::vector<Token>, TemplateError> lexExpression(std::string_view i
 				kind = TokenKind::KwIn;
 			} else if (word == "endfor") {
 				kind = TokenKind::KwEndfor;
+			} else if (word == "set") {
+				kind = TokenKind::KwSet;
 			} else if (word == "and") {
 				kind = TokenKind::KwAnd;
 			} else if (word == "or") {
@@ -610,6 +628,9 @@ util::Result<std::vector<Token>, TemplateError> lexExpression(std::string_view i
 				break;
 			case '-':
 				singleKind = TokenKind::Minus;
+				break;
+			case '=':
+				singleKind = TokenKind::Equal;
 				break;
 			case '<':
 				singleKind = TokenKind::Less;
@@ -1197,6 +1218,42 @@ util::Result<BlockParseResult, TemplateError> parseBlock(const std::vector<Chunk
 			continue;
 		}
 
+		if (head == TokenKind::KwSet) {
+			const SourceLoc setLoc = chunk.loc;
+			ExprParser setParser{tokens};
+			setParser.advance(); // consume 'set'
+
+			const Token& varTok = setParser.peek();
+			if (varTok.kind != TokenKind::Ident) {
+				return util::Result<BlockParseResult, TemplateError>::err(
+					TemplateError{varTok.loc.line, varTok.loc.column, "expected variable name after 'set'"});
+			}
+			std::string varName = setParser.advance().text;
+
+			if (!setParser.match(TokenKind::Equal)) {
+				const Token& cur = setParser.peek();
+				return util::Result<BlockParseResult, TemplateError>::err(
+					TemplateError{cur.loc.line, cur.loc.column, "expected '=' after variable name in 'set'"});
+			}
+
+			auto valueExpr = setParser.parseExpr();
+			if (!valueExpr) {
+				return util::Result<BlockParseResult, TemplateError>::err(std::move(valueExpr).error());
+			}
+			if (!setParser.atEnd()) {
+				const Token& extra = setParser.peek();
+				return util::Result<BlockParseResult, TemplateError>::err(
+					TemplateError{extra.loc.line, extra.loc.column, "unexpected token '" + extra.text + "' in 'set' statement"});
+			}
+
+			++index;
+			auto node = std::make_unique<Node>();
+			node->loc = setLoc;
+			node->kind = SetNode{std::move(varName), std::move(valueExpr).value()};
+			result.nodes.push_back(std::move(node));
+			continue;
+		}
+
 		return util::Result<BlockParseResult, TemplateError>::err(
 			TemplateError{chunk.loc.line, chunk.loc.column, "unknown statement '" + tokens[0].text + "'"});
 	}
@@ -1266,6 +1323,15 @@ private:
 			return std::nullopt;
 		}
 
+		if (const auto* setNode = std::get_if<SetNode>(&node.kind); setNode != nullptr) {
+			auto val = evalExpr(*setNode->value);
+			if (!val) {
+				return std::move(val).error();
+			}
+			variables.insert_or_assign(setNode->varName, std::move(val).value());
+			return std::nullopt;
+		}
+
 		const auto& forNode = std::get<ForNode>(node.kind);
 		auto iterVal = evalExpr(*forNode.iterable);
 		if (!iterVal) {
@@ -1280,14 +1346,14 @@ private:
 		}
 
 		for (const std::string& item : iterVal.value().asList()) {
-			locals.emplace_back(forNode.itemName, TemplateValue{item});
+			loopLocals.emplace_back(forNode.itemName, TemplateValue{item});
 			for (const NodePtr& child : forNode.body) {
 				if (auto err = evalNode(*child, output); err.has_value()) {
-					locals.pop_back();
+					loopLocals.pop_back();
 					return err;
 				}
 			}
-			locals.pop_back();
+			loopLocals.pop_back();
 		}
 
 		return std::nullopt;
@@ -1300,10 +1366,13 @@ private:
 
 		if (path.size() == 1) {
 			const std::string_view name = path[0];
-			for (auto it = locals.rbegin(); it != locals.rend(); ++it) {
+			for (auto it = loopLocals.rbegin(); it != loopLocals.rend(); ++it) {
 				if (it->first == name) {
 					return it->second;
 				}
+			}
+			if (const auto it = variables.find(name); it != variables.end()) {
+				return it->second;
 			}
 			return context.lookupTopLevel(name);
 		}
@@ -1371,11 +1440,64 @@ private:
 				filter.filterName == "suffix" || filter.filterName == "join" || filter.filterName == "first" ||
 				filter.filterName == "last" || filter.filterName == "length" || filter.filterName == "sort" ||
 				filter.filterName == "unique" || filter.filterName == "regexReplace" ||
-				filter.filterName == "regexExtract") {
+				filter.filterName == "regexExtract" || filter.filterName == "toInt" ||
+				filter.filterName == "toString" || filter.filterName == "min" || filter.filterName == "max") {
 				return util::Result<TemplateValue, TemplateError>::ok(TemplateValue::undefined());
 			}
 			return util::Result<TemplateValue, TemplateError>::err(
 				TemplateError{loc.line, loc.column, "unknown filter '" + filter.filterName + "'"});
+		}
+
+		// Type conversion & comparison filters
+		if (filter.filterName == "toInt") {
+			if (auto err = requireArgCount(0); err.has_value()) {
+				return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
+			}
+			if (input.isInt()) {
+				return util::Result<TemplateValue, TemplateError>::ok(input);
+			}
+			if (!input.isString()) {
+				return util::Result<TemplateValue, TemplateError>::ok(TemplateValue::undefined());
+			}
+			std::string_view trimmed = input.asString();
+			while (!trimmed.empty() && isWhitespaceChar(trimmed.front())) {
+				trimmed.remove_prefix(1);
+			}
+			while (!trimmed.empty() && isWhitespaceChar(trimmed.back())) {
+				trimmed.remove_suffix(1);
+			}
+			if (trimmed.empty()) {
+				return util::Result<TemplateValue, TemplateError>::ok(TemplateValue::undefined());
+			}
+			std::int64_t parsed = 0;
+			const auto [ptr, ec] = std::from_chars(trimmed.data(), trimmed.data() + trimmed.size(), parsed);
+			if (ec != std::errc{} || ptr != trimmed.data() + trimmed.size()) {
+				return util::Result<TemplateValue, TemplateError>::ok(TemplateValue::undefined());
+			}
+			return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{parsed});
+		}
+
+		if (filter.filterName == "toString") {
+			if (auto err = requireArgCount(0); err.has_value()) {
+				return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
+			}
+			return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{*input.toString()});
+		}
+
+		if (filter.filterName == "min" || filter.filterName == "max") {
+			if (auto err = requireArgCount(1); err.has_value()) {
+				return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
+			}
+			if (args[0].isUndefined()) {
+				return util::Result<TemplateValue, TemplateError>::ok(input);
+			}
+			const auto cmp = input.compare(args[0]);
+			if (!cmp.has_value()) {
+				return util::Result<TemplateValue, TemplateError>::err(
+					TemplateError{loc.line, loc.column, "incompatible operand types for '" + filter.filterName + "'"});
+			}
+			const bool pickInput = (filter.filterName == "min") ? (*cmp <= 0) : (*cmp >= 0);
+			return util::Result<TemplateValue, TemplateError>::ok(pickInput ? input : args[0]);
 		}
 
 		// String filters
@@ -1839,7 +1961,8 @@ private:
 	}
 
 	const TemplateContext& context;
-	std::vector<std::pair<std::string, TemplateValue>> locals;
+	std::map<std::string, TemplateValue, std::less<>> variables;
+	std::vector<std::pair<std::string, TemplateValue>> loopLocals;
 };
 
 } // namespace

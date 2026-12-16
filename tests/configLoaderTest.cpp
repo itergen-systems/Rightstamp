@@ -59,7 +59,7 @@ tags = ["core", "cpp"]
 name = "oss-lib"
 includes = ["modules/oss-lib/**"]
 text = """
-Copyright (c) {{years}} {{props.owner}}.
+Copyright (c) {{ startYear }}{% if endYear > startYear %}-{{ endYear }}{% endif %} {{ props.owner }}.
 SPDX-License-Identifier: MIT
 """
 
@@ -71,7 +71,7 @@ spdx = "MIT"
 name = "proprietary"
 includes = ["**/*"]
 excludes = ["docs/**"]
-text = "Copyright (c) {{years}} {{props.owner}}. All rights reserved.\n"
+text = "Copyright (c) {{ startYear }}{% if endYear > startYear %}-{{ endYear }}{% endif %} {{ props.owner }}. All rights reserved.\n"
 replaces = ['(?i)copyright \(c\) \d{4}(-\d{4})? Itergen']
 
 [[style]]
@@ -131,7 +131,7 @@ close = " *)"
 
 TEST_CASE("loadConfigFromFile resolves relative license file templates", "[config][loader]") {
 	const TempDir temp{"config_loader_file"};
-	writeFile(temp.path / "headers" / "mit.txt", "Copyright (c) {{years}} {{props.owner}}.\r\nMIT\r\n");
+	writeFile(temp.path / "headers" / "mit.txt", "Copyright (c) {{ startYear }} {{ props.owner }}.\r\nMIT\r\n");
 	writeFile(temp.path / "rightstamp.toml", R"toml(
 [[license]]
 name = "mit"
@@ -143,7 +143,7 @@ file = "headers/mit.txt"
 	REQUIRE(result.hasValue());
 	REQUIRE(result.value().configPath == temp.path / "rightstamp.toml");
 	REQUIRE(result.value().licenses.size() == 1);
-	REQUIRE(result.value().licenses[0].text == "Copyright (c) {{years}} {{props.owner}}.\nMIT\n");
+	REQUIRE(result.value().licenses[0].text == "Copyright (c) {{ startYear }} {{ props.owner }}.\nMIT\n");
 	REQUIRE(result.value().licenses[0].sourceFile.has_value());
 }
 

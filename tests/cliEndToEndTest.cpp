@@ -80,7 +80,8 @@ struct TempGitRepo {
 
 } // namespace
 
-TEST_CASE("CLI end-to-end pre-commit fix, renames, multi-scope, and CI check stability", "[app][e2e]") {
+TEST_CASE("CLI end-to-end pre-commit fix, originalComment year preservation, renames, multi-scope, and CI stability",
+		  "[app][e2e]") {
 	const TempGitRepo repo{"full_workflow"};
 
 	repo.writeFile("rightstamp.toml", R"toml(
@@ -91,13 +92,14 @@ follow_renames = true
 respect_gitignore = true
 
 [props]
-owner = "Itergen Systems Ltd."
+project = "AcmeCore"
+owner = "Acme Technologies Ltd."
 
 [[license]]
 name = "oss-lib"
 includes = ["modules/oss/**"]
 text = """
-Copyright (c) {{ years }} {{ props.owner }}
+Copyright (c) {{ startYear }}{% if endYear > startYear %}-{{ endYear }}{% endif %} {{ props.owner }}.
 SPDX-License-Identifier: MIT
 """
 
@@ -105,7 +107,15 @@ SPDX-License-Identifier: MIT
 name = "proprietary"
 includes = ["**/*"]
 text = """
-Copyright (c) {{ years }} {{ props.owner }} All rights reserved.
+=== {{ project }} ({{ filename }}) ===
+
+{% set headerYear = originalComment | regexExtract("Copyright \\(c\\) (\\d{4})", 1) | toInt %}
+{% set creationYear = headerYear ?? startYear %}
+NOTICE OF LICENCE AND COPYRIGHT
+Copyright (c) {{ creationYear }}{% if endYear > creationYear %}-{{ endYear }}{% endif %} {{ props.owner }}.
+All rights reserved.
+
+Acme Technologies Ltd. is a subsidiary of Acme Holdings Ltd. (Est. 1998).
 """
 replaces = ['(?i)copyright \(c\) \d{4}(-\d{4})? Acme']
 
@@ -115,12 +125,16 @@ style = "slashstar"
 accept = ["slashstar", "javadoc", "doubleslash"]
 )toml");
 
-	// 2022: commit a PHP file with a legacy JetBrains header and a third-party MIT file
+	// 2022: commit a PHP file carrying a pre-git 2018 JetBrains header, a plain git-history file,
+	// and a third-party MIT file.
 	repo.writeFile("src/Legacy.php",
 				   "<?php\n"
 				   "/**\n"
-				   " * Copyright (c) 2022 Acme Technologies Ltd.\n"
-				   " * Old JetBrains notice.\n"
+				   " * === AcmeCore (Legacy.php) ===\n"
+				   " *\n"
+				   " * NOTICE OF LICENCE AND COPYRIGHT\n"
+				   " * Copyright (c) 2018-2022 Acme Technologies Ltd.\n"
+				   " * Old JetBrains notice (Est. 1998).\n"
 				   " */\n"
 				   "\n"
 				   "namespace App;\n"
@@ -128,6 +142,13 @@ accept = ["slashstar", "javadoc", "doubleslash"]
 				   "function beta() { return 2; }\n"
 				   "function gamma() { return 3; }\n"
 				   "function delta() { return 4; }\n");
+	repo.writeFile("src/HistoryOnly.cpp",
+				   "namespace app {\n"
+				   "int a() { return 1; }\n"
+				   "int b() { return 2; }\n"
+				   "int c() { return 3; }\n"
+				   "int d() { return 4; }\n"
+				   "}\n");
 	repo.writeFile("src/ThirdParty.cpp",
 				   "/*\n"
 				   " * Copyright (c) 2019 External Author.\n"
@@ -140,8 +161,10 @@ accept = ["slashstar", "javadoc", "doubleslash"]
 	repo.runGitOk({"add", "."});
 	repo.commitAt("initial 2022", "2022-04-10T12:00:00+00:00");
 
-	// 2026: rename Legacy.php -> Modern.php (staged!) and add a new OSS module file
+	// 2026: rename Legacy.php -> Modern.php (staged!), rename HistoryOnly.cpp -> RenamedHistory.cpp,
+	// and add a new OSS module file.
 	repo.runGitOk({"mv", "src/Legacy.php", "src/Modern.php"});
+	repo.runGitOk({"mv", "src/HistoryOnly.cpp", "src/RenamedHistory.cpp"});
 	repo.writeFile("modules/oss/util.cpp", "int util() { return 42; }\n");
 	repo.runGitOk({"add", "modules/oss/util.cpp"});
 
@@ -162,6 +185,7 @@ accept = ["slashstar", "javadoc", "doubleslash"]
 		const std::array<std::string_view, 1> args{"check"};
 		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::ChangesNeeded);
 		REQUIRE(out.str().find("needs update: src/Modern.php") != std::string::npos);
+		REQUIRE(out.str().find("needs update: src/RenamedHistory.cpp") != std::string::npos);
 		REQUIRE(out.str().find("needs update: modules/oss/util.cpp") != std::string::npos);
 		REQUIRE(err.str().empty());
 	}
@@ -170,24 +194,34 @@ accept = ["slashstar", "javadoc", "doubleslash"]
 	{
 		std::ostringstream out;
 		std::ostringstream err;
-		const std::array<std::string_view, 4> args{"fix", "--", "src/Modern.php", "modules/oss/util.cpp"};
+		const std::array<std::string_view, 5> args{
+			"fix", "--", "src/Modern.php", "src/RenamedHistory.cpp", "modules/oss/util.cpp"};
 		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
 		REQUIRE(out.str().find("updated: src/Modern.php") != std::string::npos);
+		REQUIRE(out.str().find("updated: src/RenamedHistory.cpp") != std::string::npos);
 		REQUIRE(out.str().find("updated: modules/oss/util.cpp") != std::string::npos);
 		REQUIRE(err.str().empty());
 	}
 
-	// Verify Modern.php preserved 2022 across staged rename -> 2022-2026 and kept <?php preamble
+	// Modern.php preserved pre-git 2018 from originalComment (ignoring 1998!) -> 2018-2026,
+	// updated filename to Modern.php, and kept <?php preamble!
 	const std::string modernContent = repo.readFile("src/Modern.php");
-	REQUIRE(modernContent.starts_with("<?php\n\n/*\n * Copyright (c) 2022-2026 Itergen Systems Ltd. All rights reserved.\n */\n"));
+	REQUIRE(modernContent.starts_with("<?php\n\n/*\n * === AcmeCore (Modern.php) ===\n"));
+	REQUIRE(modernContent.find("Copyright (c) 2018-2026 Acme Technologies Ltd.") != std::string::npos);
+	REQUIRE(modernContent.find("(Est. 1998).") != std::string::npos);
 
-	// Verify modules/oss/util.cpp got MIT scope with 2026
+	// RenamedHistory.cpp had no prior header -> fell back to git first commit year 2022 -> 2022-2026!
+	const std::string historyContent = repo.readFile("src/RenamedHistory.cpp");
+	REQUIRE(historyContent.find("=== AcmeCore (RenamedHistory.cpp) ===") != std::string::npos);
+	REQUIRE(historyContent.find("Copyright (c) 2022-2026 Acme Technologies Ltd.") != std::string::npos);
+
+	// modules/oss/util.cpp got MIT scope with single year 2026
 	const std::string ossContent = repo.readFile("modules/oss/util.cpp");
-	REQUIRE(ossContent.find("Copyright (c) 2026 Itergen Systems Ltd.") != std::string::npos);
+	REQUIRE(ossContent.find("Copyright (c) 2026 Acme Technologies Ltd.") != std::string::npos);
 	REQUIRE(ossContent.find("SPDX-License-Identifier: MIT") != std::string::npos);
 
 	// Re-stage and commit in 2026 (just like `.githooks/pre-commit`)
-	repo.runGitOk({"add", "src/Modern.php", "modules/oss/util.cpp"});
+	repo.runGitOk({"add", "src/Modern.php", "src/RenamedHistory.cpp", "modules/oss/util.cpp"});
 	repo.commitAt("2026 commit", "2026-12-16T10:00:00+00:00");
 
 	// 4. CI check on clean checkout in 2026 passes silently
@@ -207,6 +241,7 @@ accept = ["slashstar", "javadoc", "doubleslash"]
 		const std::array<std::string_view, 2> args{"check", "--verbose"};
 		REQUIRE(rightstamp::run(args, repo.path, out, err, 2029) == rightstamp::ExitCode::Ok);
 		REQUIRE(out.str().find("unchanged: src/Modern.php") != std::string::npos);
+		REQUIRE(out.str().find("unchanged: src/RenamedHistory.cpp") != std::string::npos);
 		REQUIRE(out.str().find("skipped (foreign license): src/ThirdParty.cpp") != std::string::npos);
 		REQUIRE(out.str().find("skipped (excluded): vendor/skip.cpp") != std::string::npos);
 		REQUIRE(out.str().find("skipped (unsupported file type): data.json") != std::string::npos);
@@ -214,7 +249,7 @@ accept = ["slashstar", "javadoc", "doubleslash"]
 		REQUIRE(err.str().empty());
 	}
 
-	// 6. Shallow clone fails without --allow-shallow and succeeds with --allow-shallow
+	// 6. Shallow clone fails without --allow-shallow and bypasses with --allow-shallow
 	const auto headOid = rightstamp::git::runProcess(
 		rightstamp::git::ProcessRequest{{"git", "rev-parse", "HEAD"}, repo.path, {}});
 	REQUIRE(headOid.hasValue());
@@ -228,18 +263,11 @@ accept = ["slashstar", "javadoc", "doubleslash"]
 		REQUIRE(err.str().find("fetch-depth: 0") != std::string::npos);
 	}
 	{
-		// With --allow-shallow, the shallow guard is bypassed: files created in HEAD (2026) pass,
-		// while src/Modern.php (whose 2022 history was truncated by .git/shallow) reports ChangesNeeded
-		// rather than Error.
+		// With --allow-shallow, the shallow guard is bypassed cleanly (and originalComment preserves 2018/2022).
 		std::ostringstream out;
 		std::ostringstream err;
-		const std::array<std::string_view, 4> singleArgs{"check", "--allow-shallow", "--", "modules/oss/util.cpp"};
-		REQUIRE(rightstamp::run(singleArgs, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
-		REQUIRE(err.str().empty());
-
 		const std::array<std::string_view, 2> fullArgs{"check", "--allow-shallow"};
-		REQUIRE(rightstamp::run(fullArgs, repo.path, out, err, 2026) == rightstamp::ExitCode::ChangesNeeded);
-		REQUIRE(out.str().find("needs update: src/Modern.php") != std::string::npos);
+		REQUIRE(rightstamp::run(fullArgs, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
 		REQUIRE(err.str().empty());
 	}
 }
