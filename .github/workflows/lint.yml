@@ -1,0 +1,77 @@
+name: Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  format-and-naming:
+    name: Format & Naming
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install clang-format
+        run: sudo apt-get update && sudo apt-get install -y clang-format
+
+      - name: Check C++ formatting (clang-format)
+        run: |
+          clang-format --version
+          find src tests -type f \( \
+            -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.cxx' \
+            -o -name '*.h' -o -name '*.hh' -o -name '*.hpp' -o -name '*.hxx' \
+            -o -name '*.ipp' -o -name '*.tpp' \
+          \) -print0 | xargs -0 -r clang-format --style=file --dry-run --Werror
+
+      - name: Check filename conventions
+        run: cmake -DSOURCE_DIR="${GITHUB_WORKSPACE}" -P cmake/checkFilenames.cmake
+
+  clang-tidy:
+    name: Clang-Tidy
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Clang and build tools
+        run: sudo apt-get update && sudo apt-get install -y clang clang-tidy ninja-build pkg-config
+
+      - name: Resolve VCPKG_ROOT
+        shell: bash
+        run: |
+          if [ -z "${VCPKG_ROOT:-}" ] && [ -n "${VCPKG_INSTALLATION_ROOT:-}" ]; then
+            echo "VCPKG_ROOT=${VCPKG_INSTALLATION_ROOT}" >> "$GITHUB_ENV"
+          fi
+          echo "VCPKG_BINARY_SOURCES=clear;files,${RUNNER_TEMP}/vcpkg-cache,readwrite" >> "$GITHUB_ENV"
+          mkdir -p "${RUNNER_TEMP}/vcpkg-cache"
+
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-
+
+      - name: Configure (CI preset with Clang)
+        run: cmake --preset ci -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+
+      - name: Run clang-tidy
+        run: |
+          clang-tidy --version
+          grep -q "${GITHUB_WORKSPACE}/src/" build/ci/compile_commands.json
+          run-clang-tidy \
+            -p build/ci \
+            -j "$(nproc)" \
+            -header-filter="^${GITHUB_WORKSPACE}/src/.*" \
+            -warnings-as-errors='*' \
+            "^${GITHUB_WORKSPACE}/src/.*\.cpp$"

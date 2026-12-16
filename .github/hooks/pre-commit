@@ -5,6 +5,7 @@ set -euf
 # Leading uppercase acronyms are allowed (e.g. IOports.hpp, FAT32.hpp).
 pattern='^([a-z][a-zA-Z0-9]*|[A-Z][A-Z0-9]+[a-zA-Z0-9]*)$'
 
+naming_status=0
 git diff --cached --name-only --diff-filter=ACR -- src tests | {
 	status=0
 	while IFS= read -r path; do
@@ -33,4 +34,37 @@ git diff --cached --name-only --diff-filter=ACR -- src tests | {
 		esac
 	done
 	exit "$status"
-}
+} || naming_status=$?
+
+# Enforce .clang-format on staged C/C++ files under src/ and tests/.
+format_status=0
+git diff --cached --name-only --diff-filter=ACMR -- src tests | {
+	status=0
+	checked_tool=0
+	while IFS= read -r path; do
+		[ -z "$path" ] && continue
+
+		base=$(basename "$path")
+		case "$base" in
+			*.c|*.cc|*.cpp|*.cxx|*.h|*.hh|*.hpp|*.hxx|*.ipp|*.tpp)
+				if [ "$checked_tool" -eq 0 ]; then
+					if ! command -v clang-format >/dev/null 2>&1; then
+						printf 'error: clang-format is required to commit C/C++ changes; install clang-format and ensure it is on PATH\n' >&2
+						exit 1
+					fi
+					checked_tool=1
+				fi
+
+				if ! git show ":$path" | clang-format --style=file --assume-filename="$path" --dry-run --Werror; then
+					printf 'error: "%s" is not formatted according to .clang-format (run: clang-format -i "%s")\n' "$path" "$path" >&2
+					status=1
+				fi
+				;;
+		esac
+	done
+	exit "$status"
+} || format_status=$?
+
+if [ "$naming_status" -ne 0 ] || [ "$format_status" -ne 0 ]; then
+	exit 1
+fi
