@@ -131,7 +131,12 @@ def validate_grammar(title: str, body: str = "") -> list[str]:
 
 
 def is_shipped_source(path: str) -> bool:
-    return path == "action.yml" or (path.startswith("src/") and bool(CPP_EXT_PATTERN.search(path)))
+    return (
+            path == "action.yml"
+            or path.startswith("scripts/")
+            or path.startswith("schemas/")
+            or (path.startswith("src/") and bool(CPP_EXT_PATTERN.search(path)))
+    )
 
 
 def is_cpp_file(path: str) -> bool:

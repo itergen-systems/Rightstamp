@@ -438,6 +438,11 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
+          install -m 0755 scripts/install.sh release-assets/install.sh
+          cp scripts/install.ps1 release-assets/install.ps1
+          install -m 0755 scripts/rightstamp-hook.sh release-assets/rightstamp-hook.sh
+          cp schemas/rightstamp.schema.json release-assets/rightstamp.schema.json
+
           expected_assets=(
             "rightstamp-${RELEASE_VERSION}-linux-x86_64.tar.gz"
             "rightstamp-${RELEASE_VERSION}-linux-aarch64.tar.gz"
@@ -445,6 +450,10 @@ jobs:
             "rightstamp-${RELEASE_VERSION}-macos-x86_64.tar.gz"
             "rightstamp-${RELEASE_VERSION}-windows-x86_64.zip"
             "rightstamp-${RELEASE_VERSION}-windows-arm64.zip"
+            "install.sh"
+            "install.ps1"
+            "rightstamp-hook.sh"
+            "rightstamp.schema.json"
           )
           for asset in "${expected_assets[@]}"; do
             if [ ! -s "release-assets/${asset}" ]; then
@@ -456,7 +465,7 @@ jobs:
 
           (
             cd release-assets
-            sha256sum rightstamp-* | sort -k2 > SHA256SUMS
+            sha256sum "${expected_assets[@]}" | sort -k2 > SHA256SUMS
             sha256sum -c SHA256SUMS
           )
           cat release-assets/SHA256SUMS

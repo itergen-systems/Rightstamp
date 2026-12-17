@@ -1,0 +1,318 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/itergen-systems/Rightstamp/releases/latest/download/rightstamp.schema.json",
+  "title": "Rightstamp Configuration",
+  "description": "Repository copyright and licence header configuration for Rightstamp (rightstamp.toml / .rightstamp.toml).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "license"
+  ],
+  "properties": {
+    "min_version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+      "description": "Minimum required Rightstamp SemVer version in strict 'X.Y.Z' format (e.g. '0.2.0'). Older binaries fail immediately with an upgrade prompt.",
+      "examples": [
+        "0.2.0"
+      ]
+    },
+    "excludes": {
+      "type": "array",
+      "description": "Global exclusion patterns (globs or 'regex:' RE2 patterns) evaluated before all [[license]] rules.",
+      "items": {
+        "$ref": "#/definitions/pathPattern"
+      },
+      "default": []
+    },
+    "git": {
+      "type": "object",
+      "description": "Git history and repository discovery behaviour.",
+      "additionalProperties": false,
+      "properties": {
+        "follow_renames": {
+          "type": "boolean",
+          "default": true,
+          "description": "Trace file creation history across committed renames and staged 'git mv' renames."
+        },
+        "respect_gitignore": {
+          "type": "boolean",
+          "default": true,
+          "description": "Respect .gitignore rules during full-repository scans and directory expansion."
+        }
+      }
+    },
+    "props": {
+      "$ref": "#/definitions/propsMap",
+      "description": "Custom properties exposed to licence templates under 'props.<name>' (and top-level '<name>' if not shadowed by a built-in)."
+    },
+    "comment_styles": {
+      "type": "object",
+      "description": "Custom comment style definitions (or overrides for built-in styles) keyed by style name.",
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/commentStyleDefinition"
+      }
+    },
+    "license": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Ordered list of [[license]] scope rules. First matching rule wins.",
+      "items": {
+        "$ref": "#/definitions/licenseRule"
+      }
+    },
+    "style": {
+      "type": "array",
+      "description": "Ordered list of [[style]] overrides mapping file extensions or exact basenames to comment styles.",
+      "items": {
+        "$ref": "#/definitions/styleRule"
+      }
+    }
+  },
+  "definitions": {
+    "pathPattern": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Repository-relative glob pattern (supports *, ?, **, [...], {a,b}) or RE2 regular expression prefixed with 'regex:'."
+    },
+    "propertyValue": {
+      "description": "Supported custom property types: string, boolean, integer, or array of strings.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "integer"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "propsMap": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/propertyValue"
+      }
+    },
+    "styleName": {
+      "description": "Built-in comment style name or custom style defined in [comment_styles.<name>].",
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "slashstar",
+            "javadoc",
+            "doubleslash",
+            "hash",
+            "html",
+            "sql",
+            "semicolon",
+            "bat"
+          ]
+        },
+        {
+          "type": "string",
+          "minLength": 1
+        }
+      ]
+    },
+    "commentStyleDefinition": {
+      "type": "object",
+      "description": "Custom comment style definition. Must provide either a non-empty 'line' prefix or both non-empty 'open' and 'close' delimiters.",
+      "additionalProperties": false,
+      "properties": {
+        "open": {
+          "type": "string",
+          "description": "Opening delimiter for block comments (e.g. '/*' or '(*')."
+        },
+        "line": {
+          "type": "string",
+          "description": "Per-line prefix (e.g. ' * ', '// ', '# ', '-- ')."
+        },
+        "close": {
+          "type": "string",
+          "description": "Closing delimiter for block comments (e.g. ' */' or ' *)')."
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "line"
+          ],
+          "properties": {
+            "line": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "open",
+            "close"
+          ],
+          "properties": {
+            "open": {
+              "type": "string",
+              "minLength": 1
+            },
+            "close": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "licenseRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "includes"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique identifier for this licence scope (exposed to templates as '{{ license }}')."
+        },
+        "includes": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Glob or 'regex:' patterns matching repository-relative paths covered by this licence.",
+          "items": {
+            "$ref": "#/definitions/pathPattern"
+          }
+        },
+        "excludes": {
+          "type": "array",
+          "description": "Scope-specific exclusion patterns.",
+          "items": {
+            "$ref": "#/definitions/pathPattern"
+          }
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Inline licence header template text (mutually exclusive with 'file')."
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to a licence template file relative to rightstamp.toml (mutually exclusive with 'text')."
+        },
+        "replaces": {
+          "type": "array",
+          "description": "RE2 regular expressions identifying legacy or existing headers to replace in place.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "props": {
+          "$ref": "#/definitions/propsMap",
+          "description": "Per-licence property overrides merged on top of root [props]."
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "text"
+          ],
+          "not": {
+            "required": [
+              "file"
+            ]
+          }
+        },
+        {
+          "required": [
+            "file"
+          ],
+          "not": {
+            "required": [
+              "text"
+            ]
+          }
+        }
+      ]
+    },
+    "styleRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "style"
+      ],
+      "properties": {
+        "extensions": {
+          "type": "array",
+          "description": "File extensions matched case-insensitively (leading '.' optional, e.g. 'php', 'ipp').",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "filenames": {
+          "type": "array",
+          "description": "Exact file basenames without directory separators (e.g. 'CMakeLists.txt', 'Makefile').",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^/\\\\]+$"
+          }
+        },
+        "style": {
+          "$ref": "#/definitions/styleName",
+          "description": "Primary comment style used when inserting or normalising headers."
+        },
+        "accept": {
+          "type": "array",
+          "description": "Accepted comment styles recognised when scanning existing headers (defaults to [style]).",
+          "items": {
+            "$ref": "#/definitions/styleName"
+          }
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "extensions"
+          ],
+          "properties": {
+            "extensions": {
+              "type": "array",
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "filenames"
+          ],
+          "properties": {
+            "filenames": {
+              "type": "array",
+              "minItems": 1
+            }
+          }
+        }
+      ]
+    }
+  }
+}

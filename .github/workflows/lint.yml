@@ -46,6 +46,15 @@ jobs:
       - name: Check filename conventions
         run: cmake -DSOURCE_DIR="${GITHUB_WORKSPACE}" -P cmake/checkFilenames.cmake
 
+      - name: Validate JSON Schema and configuration
+        run: python3 .github/scripts/validate-config-schema.py
+
+      - name: Check POSIX shell scripts syntax
+        run: |
+          sh -n .github/hooks/pre-commit
+          sh -n scripts/install.sh
+          sh -n scripts/rightstamp-hook.sh
+
   clang-tidy:
     name: Clang-Tidy
     runs-on: ubuntu-latest

@@ -11,6 +11,25 @@ Rightstamp is a lightweight, IDE-agnostic CLI tool for managing copyright header
 - **Smart header detection:** Replaces outdated headers and JetBrains legacy notices across accepted comment styles without duplicating, preserves third-party licences and ordinary docblocks, and respects file preambles (`#!`, `<?php`, `<?xml`, `<!DOCTYPE`, Python coding comments, Go build tags).
 - **Plain git hooks and CI:** Works directly from `.githooks/pre-commit` with no hook framework required, plus read-only CI verification with shallow-clone detection and script-friendly exit codes.
 
+## Installation
+
+### Linux, macOS, and Git for Windows (`sh`)
+
+```sh
+curl -fsSL https://github.com/itergen-systems/Rightstamp/releases/latest/download/install.sh | sh
+```
+
+### Windows (PowerShell)
+
+```powershell
+irm https://github.com/itergen-systems/Rightstamp/releases/latest/download/install.ps1 | iex
+```
+
+Interactive terminals present an arrow-key selector to choose between a **User-scoped** install (no admin required) and
+a **System-wide** install (`sudo` / UAC Administrator), installing under native vendor-scoped `Itergen Systems`
+directories. For headless scripts, pass `--user --yes` (or `-Scope User -Yes` in PowerShell); to uninstall, pass
+`--uninstall` (or `-Uninstall`).
+
 ## Building from Source
 
 Requires CMake 3.25+, Ninja, a C++20 compiler (MSVC 2022+, GCC 12+, or Clang 15+), and [vcpkg](https://github.com/microsoft/vcpkg) with `VCPKG_ROOT` set.
@@ -34,9 +53,12 @@ The built binary is written to `build/<preset>/bin/rightstamp` (or `rightstamp.e
 
 ## Quick Start
 
-Create a `rightstamp.toml` in your repository root:
+Create a `rightstamp.toml` in your repository root (including the `#:schema` directive gives autocomplete and inline
+validation in JetBrains IDEs and VS Code):
 
 ```toml
+#:schema https://github.com/itergen-systems/Rightstamp/releases/latest/download/rightstamp.schema.json
+min_version = "0.2.0"
 excludes = ["vendor/**", "node_modules/**", "rightstamp.toml"]
 
 [git]
@@ -100,6 +122,23 @@ Options:
 ## Rollout
 
 ### Pre-commit Hook (`.githooks/pre-commit`)
+
+#### Option A: Zero-setup self-bootstrapping hook (Recommended for teams)
+
+Commit `rightstamp-hook.sh` as `.githooks/pre-commit`. On a teammate's first commit — whether from a terminal or a GUI
+IDE (CLion, PhpStorm, VS Code) — it resolves the required version (`RIGHTSTAMP_VERSION` → `min_version` in
+`rightstamp.toml` → `latest`), reuses any matching local install, or downloads and SHA-256-verifies Rightstamp into the
+OS vendor cache directory in ~1s. It automatically stamps and re-stages cleanly staged files while falling back to
+read-only `rightstamp check` if a file is partially staged (`git add -p`):
+
+```sh
+mkdir -p .githooks
+curl -fsSL https://github.com/itergen-systems/Rightstamp/releases/latest/download/rightstamp-hook.sh -o .githooks/pre-commit
+chmod +x .githooks/pre-commit
+git config core.hooksPath .githooks
+```
+
+#### Option B: Minimal 2-line hook (when `rightstamp` is already on `PATH`)
 
 Works with plain POSIX `sh` on Linux, macOS, and Git for Windows (passing `--` with zero paths is a clean no-op, so macOS `xargs -0` works safely even without GNU `-r`):
 

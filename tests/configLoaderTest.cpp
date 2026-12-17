@@ -18,6 +18,7 @@
 #include "config/configLoader.hpp"
 
 #include <algorithm>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
 #include <filesystem>
@@ -305,5 +306,65 @@ text = "Copyright (c) {{ years } {% if props.spdx %}MIT"
 		REQUIRE(result.error().size() == 1);
 		REQUIRE(result.error()[0].section == "license[0]");
 		REQUIRE(result.error()[0].key == "text");
+	}
+}
+
+TEST_CASE("loadConfigFromString enforces min_version and short-circuits on older binaries", "[config][loader]") {
+	SECTION("satisfied by exact, newer, rc, and dev versions sharing numeric X.Y.Z core") {
+		constexpr std::string_view tomlText = R"toml(
+min_version = "0.2.0"
+
+[[license]]
+name = "main"
+includes = ["src/**"]
+text = "Copyright (c) {{ startYear }} Itergen Systems Ltd."
+)toml";
+
+		for (const std::string_view running :
+		    {"0.2.0", "0.2.1", "0.3.0", "1.0.0", "0.2.0-rc.1", "0.2.0-dev.3+abcdef1234", "0.2.0-dev+5397008848"}) {
+			const auto res = rightstamp::config::loadConfigFromString(tomlText, std::nullopt, running);
+			REQUIRE(res.hasValue());
+			REQUIRE(res.value().minVersion == "0.2.0");
+		}
+	}
+
+	SECTION("older binary short-circuits before unknown keys or newer template filters") {
+		constexpr std::string_view futureToml = R"toml(
+min_version = "0.3.0"
+future_top_level_key = true
+
+[[license]]
+name = "future"
+includes = ["src/**"]
+text = "Copyright {{ startYear | futureFilterThatDoesNotExist }}"
+)toml";
+
+		const auto res = rightstamp::config::loadConfigFromString(futureToml, std::nullopt, "0.2.1");
+		REQUIRE_FALSE(res.hasValue());
+		REQUIRE(res.error().size() == 1);
+		REQUIRE(res.error()[0].section == "root");
+		REQUIRE(res.error()[0].key == "min_version");
+		REQUIRE(res.error()[0].message.find(">= 0.3.0") != std::string::npos);
+		REQUIRE(res.error()[0].message.find("0.2.1") != std::string::npos);
+	}
+
+	SECTION("malformed min_version values are rejected") {
+		const std::array<std::string_view, 6> badSpecs{
+		    "min_version = 2",
+		    "min_version = \"v0.2.0\"",
+		    "min_version = \"0.2\"",
+		    "min_version = \"0.2.0-rc.1\"",
+		    "min_version = \"01.2.0\"",
+		    "min_version = \"\"",
+		};
+		for (const std::string_view badSpec : badSpecs) {
+			const std::string doc =
+			    std::string{badSpec} + "\n[[license]]\nname = \"x\"\nincludes = [\"**/*\"]\ntext = \"Copyright\"\n";
+			const auto res = rightstamp::config::loadConfigFromString(doc, std::nullopt, "1.0.0");
+			REQUIRE_FALSE(res.hasValue());
+			REQUIRE(res.error().size() == 1);
+			REQUIRE(res.error()[0].section == "root");
+			REQUIRE(res.error()[0].key == "min_version");
+		}
 	}
 }

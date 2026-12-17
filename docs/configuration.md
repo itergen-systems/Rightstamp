@@ -13,12 +13,26 @@ If an explicit `--config <path>` is given, Rightstamp validates that file direct
 
 Configuration validation is strict: unknown keys outside `[props]` and `[comment_styles.*]`, malformed globs, invalid RE2 regexes, unknown style names, missing referenced files, and template syntax errors are all reported in a single pass.
 
+### IDE Autocomplete & JSON Schema
+
+Every GitHub Release publishes `rightstamp.schema.json`. Add a `#:schema` directive at the top of `rightstamp.toml` for
+completion, hover docs, and validation in JetBrains IDEs and VS Code (Taplo / Even Better TOML):
+
+```toml
+#:schema https://github.com/itergen-systems/Rightstamp/releases/latest/download/rightstamp.schema.json
+```
+
 ### Top-Level Keys
 
 ```toml
+min_version = "0.2.0"
 excludes = ["vendor/**", "build/**", "regex:\\.generated\\."]
 ```
 
+- `min_version` *(optional `string`, strict `X.Y.Z`)*: Minimum required Rightstamp SemVer version. Evaluated before all
+  other configuration keys and templates so older local binaries immediately fail with an actionable upgrade message
+  rather than reporting unknown-key or unknown-filter errors. Pre-release and development builds (`0.2.0-rc.1`,
+  `0.2.0-dev+...`) satisfy `min_version = "0.2.0"`.
 - `excludes` *(optional `string[]`)*: Global exclusion patterns evaluated before every `[[license]]` rule.
 
 ### `[git]`

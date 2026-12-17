@@ -77,6 +77,7 @@ struct LicenseRule {
 struct Config {
 	std::optional<std::filesystem::path> configPath;
 	std::filesystem::path baseDir;
+	std::optional<std::string> minVersion;
 	GitConfig git;
 	PropertyMap props;
 	std::vector<PathMatcher> excludes;

@@ -28,7 +28,6 @@ add_library(rightstamp_lib STATIC
 )
 add_library(rightstamp::lib ALIAS rightstamp_lib)
 
-target_compile_definitions(rightstamp_lib PUBLIC RIGHTSTAMP_VERSION="${RIGHTSTAMP_FULL_VERSION}")
 target_link_libraries(rightstamp_lib
 	PUBLIC
 		rightstamp::cli

@@ -21,7 +21,9 @@
 #include "templating/templateEngine.hpp"
 
 #include <algorithm>
+#include <compare>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -38,6 +40,68 @@ namespace rightstamp::config {
 
 namespace {
 
+struct SemVerCore {
+	int major = 0;
+	int minor = 0;
+	int patch = 0;
+
+	[[nodiscard]] constexpr auto operator<=>(const SemVerCore&) const noexcept = default;
+};
+
+std::optional<int> parseStrictVersionComponent(std::string_view part) {
+	if (part.empty()) {
+		return std::nullopt;
+	}
+	if (part.size() > 1 && part[0] == '0') {
+		return std::nullopt;
+	}
+	int value = 0;
+	for (const char ch : part) {
+		if (ch < '0' || ch > '9') {
+			return std::nullopt;
+		}
+		if (value > 100000000) {
+			return std::nullopt;
+		}
+		value = (value * 10) + static_cast<int>(ch - '0');
+	}
+	return value;
+}
+
+std::optional<SemVerCore> parseStrictSemVerCore(std::string_view raw) {
+	const std::size_t firstDot = raw.find('.');
+	if (firstDot == std::string_view::npos) {
+		return std::nullopt;
+	}
+	const std::size_t secondDot = raw.find('.', firstDot + 1);
+	if (secondDot == std::string_view::npos) {
+		return std::nullopt;
+	}
+	if (raw.find('.', secondDot + 1) != std::string_view::npos) {
+		return std::nullopt;
+	}
+
+	const auto major = parseStrictVersionComponent(raw.substr(0, firstDot));
+	const auto minor = parseStrictVersionComponent(raw.substr(firstDot + 1, secondDot - firstDot - 1));
+	const auto patch = parseStrictVersionComponent(raw.substr(secondDot + 1));
+	if (!major.has_value() || !minor.has_value() || !patch.has_value()) {
+		return std::nullopt;
+	}
+	return SemVerCore{.major = *major, .minor = *minor, .patch = *patch};
+}
+
+std::optional<SemVerCore> extractRunningSemVerCore(std::string_view runningVersion) {
+	std::string_view corePart = runningVersion;
+	if (corePart.starts_with('v')) {
+		corePart.remove_prefix(1);
+	}
+	const std::size_t suffixPos = corePart.find_first_of("-+");
+	if (suffixPos != std::string_view::npos) {
+		corePart = corePart.substr(0, suffixPos);
+	}
+	return parseStrictSemVerCore(corePart);
+}
+
 std::optional<std::size_t> nodeLine(const toml::node& node) {
 	const auto beginLine = node.source().begin.line;
 	if (beginLine == 0) {
@@ -50,6 +114,44 @@ void addDiagnostic(std::vector<Diagnostic>& diagnostics, std::string section, st
     std::optional<std::size_t> line, std::string message) {
 	diagnostics.push_back(
 	    Diagnostic{.section = std::move(section), .key = std::move(key), .line = line, .message = std::move(message)});
+}
+
+enum class MinVersionStatus : std::uint8_t {
+	Ok,
+	ShortCircuitUpgradeRequired,
+};
+
+MinVersionStatus evaluateMinVersion(
+    const toml::table& root, std::string_view runningVersion, Config& config, std::vector<Diagnostic>& diagnostics) {
+	const toml::node* minVerNode = root.get("min_version");
+	if (minVerNode == nullptr) {
+		return MinVersionStatus::Ok;
+	}
+
+	const auto* minVerStr = minVerNode->as_string();
+	if (minVerStr == nullptr) {
+		addDiagnostic(
+		    diagnostics, "root", "min_version", nodeLine(*minVerNode), "expected a SemVer string in 'X.Y.Z' format");
+		return MinVersionStatus::Ok;
+	}
+
+	const std::string& requiredRaw = minVerStr->get();
+	const auto requiredCore = parseStrictSemVerCore(requiredRaw);
+	if (!requiredCore.has_value()) {
+		addDiagnostic(diagnostics, "root", "min_version", nodeLine(*minVerNode),
+		    "invalid SemVer '" + requiredRaw + "' (expected strict 'X.Y.Z', e.g. '0.2.0')");
+		return MinVersionStatus::Ok;
+	}
+
+	config.minVersion = requiredRaw;
+	const auto runningCore = extractRunningSemVerCore(runningVersion);
+	if (runningCore.has_value() && *runningCore < *requiredCore) {
+		const std::string message = "configuration requires Rightstamp >= " + requiredRaw + " (running " +
+		    std::string{runningVersion} + "); please upgrade Rightstamp";
+		addDiagnostic(diagnostics, "root", "min_version", nodeLine(*minVerNode), message);
+		return MinVersionStatus::ShortCircuitUpgradeRequired;
+	}
+	return MinVersionStatus::Ok;
 }
 
 util::Result<std::string, std::string> readTextFile(const std::filesystem::path& path) {
@@ -565,6 +667,9 @@ void parseStyleArray(const toml::node& node, std::vector<StyleRule>& styles, std
 void parseTopLevelEntry(std::string_view key, const toml::node& node,
     const std::optional<std::filesystem::path>& baseDir, Config& config, bool& hasLicenseArray,
     std::vector<Diagnostic>& diagnostics) {
+	if (key == "min_version") {
+		return;
+	}
 	if (key == "excludes") {
 		config.excludes = parsePathMatcherArray(node, "root", "excludes", diagnostics);
 		return;
@@ -632,8 +737,8 @@ void validateStyleReferences(const Config& config, std::vector<Diagnostic>& diag
 
 } // namespace
 
-util::Result<Config, std::vector<Diagnostic>> loadConfigFromString(
-    std::string_view tomlContent, const std::optional<std::filesystem::path>& baseDir) {
+util::Result<Config, std::vector<Diagnostic>> loadConfigFromString(std::string_view tomlContent,
+    const std::optional<std::filesystem::path>& baseDir, std::string_view runningVersion) {
 	toml::table root;
 	try {
 		root = toml::parse(tomlContent);
@@ -652,6 +757,11 @@ util::Result<Config, std::vector<Diagnostic>> loadConfigFromString(
 	}
 
 	std::vector<Diagnostic> diagnostics;
+	if (evaluateMinVersion(root, runningVersion, config, diagnostics) ==
+	    MinVersionStatus::ShortCircuitUpgradeRequired) {
+		return util::Result<Config, std::vector<Diagnostic>>::err(std::move(diagnostics));
+	}
+
 	bool hasLicenseArray = false;
 
 	for (const auto& [keyObj, node] : root) {
@@ -676,7 +786,8 @@ util::Result<Config, std::vector<Diagnostic>> loadConfigFromString(
 	return util::Result<Config, std::vector<Diagnostic>>::ok(std::move(config));
 }
 
-util::Result<Config, std::vector<Diagnostic>> loadConfigFromFile(const std::filesystem::path& filePath) {
+util::Result<Config, std::vector<Diagnostic>> loadConfigFromFile(
+    const std::filesystem::path& filePath, std::string_view runningVersion) {
 	auto content = readTextFile(filePath);
 	if (!content) {
 		return util::Result<Config, std::vector<Diagnostic>>::err(std::vector<Diagnostic>{
@@ -684,7 +795,7 @@ util::Result<Config, std::vector<Diagnostic>> loadConfigFromFile(const std::file
 	}
 
 	const std::filesystem::path baseDir = filePath.parent_path();
-	auto loaded = loadConfigFromString(content.value(), baseDir);
+	auto loaded = loadConfigFromString(content.value(), baseDir, runningVersion);
 	if (!loaded) {
 		return loaded;
 	}

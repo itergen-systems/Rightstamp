@@ -24,6 +24,7 @@ add_library(rightstamp_util STATIC
 add_library(rightstamp::util ALIAS rightstamp_util)
 
 target_compile_features(rightstamp_util PUBLIC cxx_std_20)
+target_compile_definitions(rightstamp_util PUBLIC RIGHTSTAMP_VERSION="${RIGHTSTAMP_FULL_VERSION}")
 target_include_directories(rightstamp_util PUBLIC "${PROJECT_SOURCE_DIR}/src")
 target_link_libraries(rightstamp_util
 	PRIVATE
