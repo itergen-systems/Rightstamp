@@ -65,6 +65,41 @@ git diff --cached --name-only --diff-filter=ACMR -- src tests | {
 	exit "$status"
 } || format_status=$?
 
-if [ "$naming_status" -ne 0 ] || [ "$format_status" -ne 0 ]; then
+# Enforce copyright headers via rightstamp on staged files.
+resolve_rightstamp() {
+	if command -v rightstamp >/dev/null 2>&1; then
+		printf 'rightstamp\n'
+		return 0
+	fi
+	for candidate in \
+		./build/release-windows/bin/rightstamp.exe \
+		./build/release/bin/rightstamp \
+		./build/ci/bin/rightstamp.exe \
+		./build/ci/bin/rightstamp \
+		./build/debug/bin/rightstamp.exe \
+		./build/debug/bin/rightstamp \
+		./bin/rightstamp.exe \
+		./bin/rightstamp
+	do
+		if [ -x "$candidate" ]; then
+			printf '%s\n' "$candidate"
+			return 0
+		fi
+	done
+	return 1
+}
+
+header_status=0
+if [ -n "$(git diff --cached --name-only --diff-filter=ACMR)" ]; then
+	if ! rightstamp_bin=$(resolve_rightstamp); then
+		printf 'error: rightstamp is required to verify copyright headers; install rightstamp on PATH or build the project first\n' >&2
+		header_status=1
+	elif ! git diff --cached --name-only -z --diff-filter=ACMR | xargs -0 "$rightstamp_bin" check --; then
+		printf 'error: one or more staged files have missing or outdated copyright headers (run: rightstamp fix)\n' >&2
+		header_status=1
+	fi
+fi
+
+if [ "$naming_status" -ne 0 ] || [ "$format_status" -ne 0 ] || [ "$header_status" -ne 0 ]; then
 	exit 1
 fi

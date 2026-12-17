@@ -10,6 +10,19 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
 
 jobs:
+  license-headers:
+    name: License Headers
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check copyright headers
+        uses: ./
+
   format-and-naming:
     name: Format & Naming
     runs-on: ubuntu-latest
