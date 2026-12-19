@@ -22,6 +22,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <fstream>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -285,4 +286,98 @@ accept = ["slashstar", "javadoc", "doubleslash"]
 		REQUIRE(rightstamp::run(fullArgs, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
 		REQUIRE(err.str().empty());
 	}
+}
+
+TEST_CASE("CLI refuses to write a header that a git author name would break out of", "[app][e2e][security]") {
+	const TempGitRepo repo{"author_injection"};
+
+	repo.writeFile("rightstamp.toml", R"toml(
+excludes = ["rightstamp.toml"]
+
+[[license]]
+name = "proprietary"
+includes = ["**/*"]
+text = """
+Copyright (c) {{ startYear }} ACME Ltd.
+Authors: {{ authors | join(", ") }}
+"""
+)toml");
+
+	const std::string cppBody = "int main() { return 0; }\n";
+	const std::string pyBody = "print('hi')\n";
+	repo.writeFile("a.cpp", cppBody);
+	repo.writeFile("b.py", pyBody);
+	repo.runGitOk({"add", "."});
+	repo.runGitOk({"commit", "--no-gpg-sign", "-m", "init", "--author=*/ #include \"evil.h\" /* <x@example.invalid>"});
+
+	std::ostringstream out;
+	std::ostringstream err;
+	const std::array<std::string_view, 1> args{"fix"};
+	REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Error);
+
+	// The block-comment file is refused and left byte-for-byte as it was.
+	REQUIRE(err.str().find("a.cpp") != std::string::npos);
+	REQUIRE(err.str().find("comment terminator '*/'") != std::string::npos);
+	REQUIRE(repo.readFile("a.cpp") == cppBody);
+
+	// The same text cannot escape a line comment, so that file is stamped as usual.
+	REQUIRE(out.str().find("updated: b.py") != std::string::npos);
+	REQUIRE(repo.readFile("b.py").starts_with("# Copyright (c) 2026 ACME Ltd.\n# Authors: */ #include"));
+}
+
+TEST_CASE("CLI handles non-ASCII file names in full scans, directory arguments and file arguments", "[app][e2e]") {
+	const TempGitRepo repo{"non_ascii_names"};
+
+	repo.writeFile("rightstamp.toml", R"toml(
+excludes = ["rightstamp.toml"]
+
+[[license]]
+name = "proprietary"
+includes = ["**/*"]
+text = """
+Copyright (c) {{ startYear }} ACME Ltd.
+"""
+)toml");
+
+	// UTF-8 for a CJK directory and file name: outside every single-byte Windows code page.
+	const std::string relPath = "\xE6\xBA\x90/\xE6\x96\x87\xE4\xBB\xB6.cpp";
+	repo.writeFile(relPath, "int a;\n");
+	repo.writeFile("plain.cpp", "int b;\n");
+	repo.runGitOk({"add", "."});
+	repo.commitAt("init", "2026-01-10T12:00:00+00:00");
+
+	const auto runArgs = [&repo](std::span<const std::string_view> args, std::string& outText, std::string& errText) {
+		std::ostringstream out;
+		std::ostringstream err;
+		const auto code = rightstamp::run(args, repo.path, out, err, 2026);
+		outText = out.str();
+		errText = err.str();
+		return code;
+	};
+
+	std::string out;
+	std::string err;
+
+	// Each way of naming the file must find it and report that it needs a header.
+	const std::array<std::string_view, 1> fullScan{"check"};
+	REQUIRE(runArgs(fullScan, out, err) == rightstamp::ExitCode::ChangesNeeded);
+	REQUIRE(err.empty());
+	REQUIRE(out.find("needs update: " + relPath) != std::string::npos);
+
+	const std::array<std::string_view, 3> dirArg{"check", "--", "."};
+	REQUIRE(runArgs(dirArg, out, err) == rightstamp::ExitCode::ChangesNeeded);
+	REQUIRE(err.empty());
+	REQUIRE(out.find("needs update: " + relPath) != std::string::npos);
+
+	const std::array<std::string_view, 3> fileArg{"check", "--", relPath};
+	REQUIRE(runArgs(fileArg, out, err) == rightstamp::ExitCode::ChangesNeeded);
+	REQUIRE(err.empty());
+	REQUIRE(out.find("needs update: " + relPath) != std::string::npos);
+
+	const std::array<std::string_view, 1> fix{"fix"};
+	REQUIRE(runArgs(fix, out, err) == rightstamp::ExitCode::Ok);
+	REQUIRE(err.empty());
+	REQUIRE(repo.readFile(relPath) == "/*\n * Copyright (c) 2026 ACME Ltd.\n */\n\nint a;\n");
+
+	REQUIRE(runArgs(fullScan, out, err) == rightstamp::ExitCode::Ok);
 }

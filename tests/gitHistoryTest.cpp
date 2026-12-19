@@ -279,3 +279,34 @@ TEST_CASE(
 	REQUIRE(isShallow.hasValue());
 	REQUIRE(isShallow.value());
 }
+
+#ifdef _WIN32
+TEST_CASE("runProcess does not run an executable found only in the current directory", "[git][security]") {
+	// Windows' own process search looks in the current directory before PATH. Rightstamp runs
+	// inside repositories it does not trust, so a bare command must come from PATH alone.
+	const std::filesystem::path dir = std::filesystem::temp_directory_path() / "rightstamp_git_cwd_search";
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	std::filesystem::create_directories(dir);
+
+	// Any harmless system program will do as the stand-in, under a name that is not on PATH.
+	const std::filesystem::path systemProgram = "C:/Windows/System32/whoami.exe";
+	REQUIRE(std::filesystem::exists(systemProgram));
+	std::filesystem::copy_file(systemProgram, dir / "rightstampCwdProbe.exe");
+
+	const std::filesystem::path previousDir = std::filesystem::current_path();
+	std::filesystem::current_path(dir);
+	const auto bare = rightstamp::git::runProcess(rightstamp::git::ProcessRequest{{"rightstampCwdProbe"}, {}, {}});
+	const auto explicitPath = rightstamp::git::runProcess(
+	    rightstamp::git::ProcessRequest{{(dir / "rightstampCwdProbe.exe").string()}, {}, {}});
+	std::filesystem::current_path(previousDir);
+	std::filesystem::remove_all(dir, ec);
+
+	REQUIRE_FALSE(bare.hasValue());
+	REQUIRE(bare.error().find("not found") != std::string::npos);
+
+	// Naming the file by path is still allowed: nothing is searched for in that case.
+	REQUIRE(explicitPath.hasValue());
+	REQUIRE(explicitPath.value().exitCode == 0);
+}
+#endif

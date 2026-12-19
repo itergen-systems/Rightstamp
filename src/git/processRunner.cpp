@@ -34,7 +34,9 @@
 #endif
 #include <algorithm>
 #include <cwctype>
+#include <filesystem>
 #include <map>
+#include <optional>
 #include <thread>
 #include <windows.h>
 
@@ -183,12 +185,101 @@ std::string formatWin32Error(DWORD errorCode) {
 	return "Win32 error " + std::to_string(errorCode);
 }
 
+std::wstring readEnvironmentVariable(const wchar_t* name) {
+	std::wstring value;
+	DWORD needed = GetEnvironmentVariableW(name, nullptr, 0);
+	while (needed != 0) {
+		value.assign(static_cast<std::size_t>(needed), L'\0');
+		const DWORD written = GetEnvironmentVariableW(name, value.data(), needed);
+		if (written < needed) {
+			value.resize(static_cast<std::size_t>(written));
+			return value;
+		}
+		needed = written; // variable grew between the two calls; retry with the new size
+	}
+	return {};
+}
+
+bool isExistingFile(const std::wstring& path) {
+	const DWORD attrs = GetFileAttributesW(path.c_str());
+	return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+bool hasDirectoryComponent(std::wstring_view command) {
+	return command.find_first_of(L"\\/:") != std::wstring_view::npos;
+}
+
+/// Resolves a bare command name (e.g. `git`) to an absolute executable path using only the
+/// absolute directories listed in PATH.
+///
+/// CreateProcessW's own search looks in the parent's current directory before PATH. Rightstamp
+/// runs inside repositories whose contents it does not trust, so that search would let a
+/// repository supply its own `git.exe`. Relative and empty PATH entries are skipped for the
+/// same reason: they resolve against the current directory.
+std::optional<std::wstring> resolveOnPath(std::wstring_view command) {
+	std::wstring fileName{command};
+	if (fileName.find(L'.') == std::wstring::npos) {
+		fileName.append(L".exe");
+	}
+
+	const std::wstring pathVar = readEnvironmentVariable(L"PATH");
+	std::size_t start = 0;
+	while (start <= pathVar.size()) {
+		std::size_t end = pathVar.find(L';', start);
+		if (end == std::wstring::npos) {
+			end = pathVar.size();
+		}
+		std::wstring_view entry = std::wstring_view{pathVar}.substr(start, end - start);
+		start = end + 1;
+
+		while (!entry.empty() && (entry.front() == L'"' || entry.front() == L' ')) {
+			entry.remove_prefix(1);
+		}
+		while (!entry.empty() && (entry.back() == L'"' || entry.back() == L' ')) {
+			entry.remove_suffix(1);
+		}
+		if (entry.empty()) {
+			continue;
+		}
+
+		const std::filesystem::path dir{entry};
+		if (!dir.is_absolute()) {
+			continue;
+		}
+		std::wstring candidate = (dir / fileName).wstring();
+		if (isExistingFile(candidate)) {
+			return candidate;
+		}
+	}
+	return std::nullopt;
+}
+
 } // namespace
 
 util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& request) {
 	if (request.args.empty()) {
 		return util::Result<ProcessOutput, std::string>::err("process command cannot be empty");
 	}
+
+	// A bare command name is resolved here, from PATH only, and handed to CreateProcessW as an
+	// absolute application path so that it performs no search of its own. A command that already
+	// names a directory is passed through unchanged: CreateProcessW does not search for those.
+	const std::wstring commandWide = utf8ToWide(request.args.front());
+	std::wstring applicationPath;
+	const wchar_t* applicationPtr = nullptr;
+	if (!hasDirectoryComponent(commandWide)) {
+		auto resolved = resolveOnPath(commandWide);
+		if (!resolved.has_value()) {
+			return util::Result<ProcessOutput, std::string>::err(
+			    "failed to execute '" + request.args.front() + "': not found in any absolute PATH directory");
+		}
+		applicationPath = std::move(*resolved);
+		applicationPtr = applicationPath.c_str();
+	}
+
+	// Second layer: programs started by the child (and any later search made here) must not pick
+	// executables out of the current directory either.
+	SetEnvironmentVariableW(L"NoDefaultCurrentDirectoryInExePath", L"1");
 
 	SECURITY_ATTRIBUTES sa{};
 	sa.nLength = sizeof(SECURITY_ATTRIBUTES);
@@ -244,7 +335,7 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 	}
 
 	const BOOL started =
-	    CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, TRUE, creationFlags, envPtr, cwdPtr, &si, &pi);
+	    CreateProcessW(applicationPtr, cmdLine.data(), nullptr, nullptr, TRUE, creationFlags, envPtr, cwdPtr, &si, &pi);
 	if (started == 0) {
 		const DWORD err = GetLastError();
 		return util::Result<ProcessOutput, std::string>::err(

@@ -26,6 +26,7 @@ function(rightstamp_add_test_suite TARGET_NAME)
 			rightstamp_warnings
 			Catch2::Catch2WithMain
 	)
+    rightstamp_use_utf8_code_page("${TARGET_NAME}")
 	catch_discover_tests("${TARGET_NAME}")
 endfunction()
 

@@ -310,6 +310,41 @@ std::string CommentStyle::format(std::string_view headerText, std::string_view l
 	return out;
 }
 
+std::optional<std::string> CommentStyle::headerTextHazard(std::string_view headerText) const {
+	if (headerText.find('\0') != std::string_view::npos) {
+		return "a NUL byte";
+	}
+
+	// format() splits on '\n' only. Anything else a language may read as a line break would end
+	// a line comment part-way through the text.
+	for (std::size_t i = 0; i < headerText.size(); ++i) {
+		if (headerText[i] == '\r' && (i + 1 >= headerText.size() || headerText[i + 1] != '\n')) {
+			return "a bare carriage return";
+		}
+	}
+	if (headerText.find("\xE2\x80\xA8") != std::string_view::npos ||
+	    headerText.find("\xE2\x80\xA9") != std::string_view::npos) {
+		return "a Unicode line or paragraph separator";
+	}
+
+	if (!isBlock()) {
+		return std::nullopt;
+	}
+
+	// The check runs on the formatted result, because a terminator can also be assembled from
+	// the line prefix and the text (prefix "*" followed by a line starting with "/").
+	const std::string_view closeToken = trimHorizontal(close);
+	if (closeToken.empty()) {
+		return std::nullopt;
+	}
+	const std::string formatted = format(headerText, "\n");
+	const std::size_t expectedPos = formatted.size() - close.size() + close.find(closeToken);
+	if (formatted.find(closeToken, open.size()) != expectedPos) {
+		return "the comment terminator '" + std::string{closeToken} + "'";
+	}
+	return std::nullopt;
+}
+
 std::optional<ExtractedComment> extractLeadingComment(
     std::string_view text, std::size_t startOffset, std::span<const CommentStyle> acceptedStyles) {
 	if (startOffset >= text.size() || acceptedStyles.empty()) {

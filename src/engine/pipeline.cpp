@@ -276,6 +276,14 @@ util::Result<document::DocumentResult, std::string> evaluateDocumentPass(const F
 		    "template render error: " + rendered.error().format());
 	}
 
+	// The rendered text can carry values taken from git history or from the file itself. Writing
+	// one that ends the comment early would turn the rest of the header into live code.
+	if (const auto hazard = resolvedStyle.primary.headerTextHazard(rendered.value()); hazard.has_value()) {
+		return util::Result<document::DocumentResult, std::string>::err("rendered header contains " + *hazard +
+		    ", which cannot be written safely in comment style '" + resolvedStyle.primary.name +
+		    "' (check the values the template prints, such as authors, originalComment and filepath)");
+	}
+
 	return util::Result<document::DocumentResult, std::string>::ok(
 	    document::processDocument(document::ProcessRequest{.content = fileContent,
 	        .resolvedStyle = resolvedStyle,

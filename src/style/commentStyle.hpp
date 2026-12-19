@@ -38,6 +38,12 @@ struct CommentStyle {
 	/// Formats plain header text into this comment style using the given line ending.
 	/// Block styles always render multi-line. Blank content lines omit trailing spaces.
 	[[nodiscard]] std::string format(std::string_view headerText, std::string_view lineEnding = "\n") const;
+
+	/// Returns a description of the problem when headerText cannot be written safely in this
+	/// style: that is, when formatting it would end the comment early and leave the rest of the
+	/// text outside it. Header text can carry values nobody reviewed (git author names, an
+	/// existing comment, a file path), so callers must refuse to write a header this rejects.
+	[[nodiscard]] std::optional<std::string> headerTextHazard(std::string_view headerText) const;
 };
 
 struct ExtractedComment {

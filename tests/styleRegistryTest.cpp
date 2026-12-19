@@ -173,3 +173,40 @@ TEST_CASE("StyleRegistry resolves built-in defaults, user overrides, and unsuppo
 		REQUIRE_FALSE(registry.resolveForPath("notes.unknownext").has_value());
 	}
 }
+
+TEST_CASE("CommentStyle rejects header text that would end the comment early", "[style][security]") {
+	const CommentStyle slashstar{.name = "slashstar", .open = "/*", .line = " * ", .close = " */"};
+	const CommentStyle html{.name = "html", .open = "<!--", .line = "  ", .close = "-->"};
+	const CommentStyle hash{.name = "hash", .open = "", .line = "# ", .close = ""};
+
+	SECTION("ordinary header text is accepted in every style") {
+		const std::string_view text = "Copyright (c) 2026 ACME Ltd.\n\nAuthors: A * B, C/D\r\n";
+		REQUIRE_FALSE(slashstar.headerTextHazard(text).has_value());
+		REQUIRE_FALSE(html.headerTextHazard(text).has_value());
+		REQUIRE_FALSE(hash.headerTextHazard(text).has_value());
+	}
+
+	SECTION("a block terminator inside the text is rejected for that block style only") {
+		const std::string_view text = "Authors: */ #include \"evil.h\" /*";
+		const auto hazard = slashstar.headerTextHazard(text);
+		REQUIRE(hazard.has_value());
+		REQUIRE(hazard->find("*/") != std::string::npos);
+		REQUIRE_FALSE(html.headerTextHazard(text).has_value());
+		REQUIRE_FALSE(hash.headerTextHazard(text).has_value());
+
+		REQUIRE(html.headerTextHazard("x --> <script>").has_value());
+	}
+
+	SECTION("a terminator assembled from the line prefix and the text is rejected") {
+		const CommentStyle tight{.name = "tight", .open = "/*", .line = "*", .close = "*/"};
+		REQUIRE(tight.headerTextHazard("/ int injected;").has_value());
+		REQUIRE_FALSE(tight.headerTextHazard("int notInjected;").has_value());
+	}
+
+	SECTION("line breaks that format() does not split on are rejected in line styles too") {
+		REQUIRE(hash.headerTextHazard("Authors: A\rimport os").has_value());
+		REQUIRE(hash.headerTextHazard("Authors: A\xE2\x80\xA8import os").has_value());
+		REQUIRE(hash.headerTextHazard("Authors: A\xE2\x80\xA9import os").has_value());
+		REQUIRE(hash.headerTextHazard(std::string_view{"a\0b", 3}).has_value());
+	}
+}

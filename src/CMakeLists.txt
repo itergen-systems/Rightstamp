@@ -73,6 +73,9 @@ if(WIN32)
 	target_sources(rightstamp PRIVATE "${RIGHTSTAMP_GENERATED_RC}")
 endif()
 
+# UTF-8 process code page on Windows; shared with the test executables so they run as the tool does.
+rightstamp_use_utf8_code_page(rightstamp)
+
 target_link_libraries(rightstamp
 	PRIVATE
 		rightstamp::lib

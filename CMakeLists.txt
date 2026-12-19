@@ -80,6 +80,15 @@ else()
 	)
 endif()
 
+# Embeds res/rightstamp.manifest, which makes UTF-8 the process code page. Git reports file names
+# in UTF-8 and the code passes them through narrow strings, so every executable that runs the
+# library on Windows needs it. The MSVC linker merges a .manifest source into the one it embeds.
+function(rightstamp_use_utf8_code_page TARGET_NAME)
+    if (MSVC)
+        target_sources("${TARGET_NAME}" PRIVATE "${PROJECT_SOURCE_DIR}/res/rightstamp.manifest")
+    endif ()
+endfunction()
+
 find_package(re2 CONFIG REQUIRED)
 find_package(tomlplusplus CONFIG REQUIRED)
 
