@@ -32,6 +32,33 @@ scoop bucket add itergen-systems https://github.com/itergen-systems/scoop-bucket
 scoop install rightstamp
 ```
 
+### APT (Debian / Ubuntu)
+
+Starting with the next release after `v0.1.1`, packages are published to our signed APT repository:
+
+```sh
+sudo install -d -m 0755 /usr/share/keyrings
+curl -fsSL https://itergen-systems.github.io/apt/itergen-systems.gpg | sudo tee /usr/share/keyrings/itergen-systems.gpg >/dev/null
+echo "deb [signed-by=/usr/share/keyrings/itergen-systems.gpg] https://itergen-systems.github.io/apt stable main" | sudo tee /etc/apt/sources.list.d/itergen-systems.list >/dev/null
+sudo apt update && sudo apt install rightstamp
+```
+
+### Winget (Windows)
+
+*(Pending initial submission to `microsoft/winget-pkgs`)*
+
+```powershell
+winget install ItergenSystems.Rightstamp
+```
+
+### Chocolatey (Windows)
+
+*(Pending initial submission to the Chocolatey Community Repository)*
+
+```powershell
+choco install rightstamp
+```
+
 ### Debian / Ubuntu (`.deb`) & Fedora / RHEL (`.rpm`)
 
 Starting with the next release after `v0.1.1`, `.deb` and `.rpm` packages (`amd64`/`x86_64` and `arm64`/`aarch64`) are

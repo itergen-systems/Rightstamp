@@ -628,3 +628,203 @@ jobs:
 
           update_repo_file "itergen-systems/homebrew-tap" "Formula/rightstamp.rb" "${work_dir}/rightstamp.rb"
           update_repo_file "itergen-systems/scoop-bucket" "bucket/rightstamp.json" "${work_dir}/rightstamp.json"
+
+  publish-apt:
+    name: Update APT Repository
+    needs: [plan, publish]
+    if: needs.plan.outputs.should_release == 'true' && needs.plan.outputs.prerelease != 'true' && needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Update GPG-signed APT repository
+        env:
+          PACKAGE_MANAGER_TOKEN: ${{ secrets.PACKAGE_MANAGER_TOKEN }}
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          if [ -z "${PACKAGE_MANAGER_TOKEN}" ] || [ -z "${APT_GPG_PRIVATE_KEY}" ]; then
+            echo "::warning::PACKAGE_MANAGER_TOKEN or APT_GPG_PRIVATE_KEY secret is not configured; skipping APT repository update."
+            cat >> "${GITHUB_STEP_SUMMARY}" <<'EOF'
+          ### APT repository update skipped
+
+          Configure both secrets to enable automatic updates to `itergen-systems/apt`:
+          - `PACKAGE_MANAGER_TOKEN`: Fine-Grained PAT with **Contents: Read and write** on `itergen-systems/apt` (alongside `homebrew-tap` and `scoop-bucket`).
+          - `APT_GPG_PRIVATE_KEY`: ASCII-armored private GPG key dedicated to signing the APT repository (plus optional `APT_GPG_PASSPHRASE`).
+          EOF
+            exit 0
+          fi
+
+          command -v dpkg-scanpackages >/dev/null 2>&1 && command -v apt-ftparchive >/dev/null 2>&1 || {
+            sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils
+          }
+
+          work_dir=$(mktemp -d "${RUNNER_TEMP}/apt-update.XXXXXX")
+          gnupg_dir="${work_dir}/gnupg"
+          mkdir -p "${gnupg_dir}"
+          chmod 700 "${gnupg_dir}"
+          trap 'rm -rf "${work_dir}"' EXIT
+
+          export GNUPGHOME="${gnupg_dir}"
+          printf '%s\n' "${APT_GPG_PRIVATE_KEY}" | gpg --batch --import
+          key_fpr=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')
+          if [ -z "${key_fpr}" ]; then
+            echo "::error::Failed to read GPG key fingerprint from APT_GPG_PRIVATE_KEY."
+            exit 1
+          fi
+
+          git clone "https://x-access-token:${PACKAGE_MANAGER_TOKEN}@github.com/itergen-systems/apt.git" "${work_dir}/apt"
+          repo_dir="${work_dir}/apt"
+          pool_dir="${repo_dir}/pool/main/r/rightstamp"
+          mkdir -p "${pool_dir}"
+
+          gh release download "${RELEASE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --pattern "rightstamp_${RELEASE_VERSION}_amd64.deb" \
+            --pattern "rightstamp_${RELEASE_VERSION}_arm64.deb" \
+            --dir "${pool_dir}" \
+            --clobber
+
+          gpg --batch --yes --armor --export "${key_fpr}" > "${repo_dir}/gpg.key"
+          gpg --batch --yes --export "${key_fpr}" > "${repo_dir}/itergen-systems.gpg"
+
+          (
+            cd "${repo_dir}"
+            for arch in amd64 arm64; do
+              pkg_out="dists/stable/main/binary-${arch}"
+              mkdir -p "${pkg_out}"
+              dpkg-scanpackages --multiversion --arch "${arch}" pool/main > "${pkg_out}/Packages"
+              gzip -9 -k -f "${pkg_out}/Packages"
+            done
+
+            apt-ftparchive \
+              -o APT::FTPArchive::Release::Origin="Itergen Systems" \
+              -o APT::FTPArchive::Release::Label="Itergen Systems APT Repository" \
+              -o APT::FTPArchive::Release::Suite="stable" \
+              -o APT::FTPArchive::Release::Codename="stable" \
+              -o APT::FTPArchive::Release::Architectures="amd64 arm64" \
+              -o APT::FTPArchive::Release::Components="main" \
+              -o APT::FTPArchive::Release::Description="Official APT repository for Itergen Systems packages" \
+              release dists/stable > dists/stable/Release
+
+            sign_args=(--batch --yes --digest-algo SHA256 --default-key "${key_fpr}")
+            if [ -n "${APT_GPG_PASSPHRASE}" ]; then
+              sign_args+=(--pinentry-mode loopback --passphrase-fd 0)
+              printf '%s' "${APT_GPG_PASSPHRASE}" | gpg "${sign_args[@]}" --armor --detach-sign -o dists/stable/Release.gpg dists/stable/Release
+              printf '%s' "${APT_GPG_PASSPHRASE}" | gpg "${sign_args[@]}" --clearsign -o dists/stable/InRelease dists/stable/Release
+            else
+              gpg "${sign_args[@]}" --armor --detach-sign -o dists/stable/Release.gpg dists/stable/Release
+              gpg "${sign_args[@]}" --clearsign -o dists/stable/InRelease dists/stable/Release
+            fi
+
+            git config user.name "Itergen Systems Release Bot"
+            git config user.email "admin@itergen.net"
+            git add pool dists gpg.key itergen-systems.gpg
+            if git diff --cached --quiet; then
+              echo "APT repository is already up to date."
+              exit 0
+            fi
+            git commit -m "chore(rightstamp): publish v${RELEASE_VERSION}"
+            git push origin main
+          )
+
+  publish-winget:
+    name: Submit Winget Manifest PR
+    needs: [plan, publish]
+    if: needs.plan.outputs.should_release == 'true' && needs.plan.outputs.prerelease != 'true' && needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check Winget token
+        id: check
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [ -z "${WINGET_TOKEN}" ]; then
+            echo "::warning::WINGET_TOKEN secret is not configured; skipping Winget PR submission."
+            cat >> "${GITHUB_STEP_SUMMARY}" <<'EOF'
+          ### Winget submission skipped
+
+          Submit the initial `ItergenSystems.Rightstamp` manifest PR to `microsoft/winget-pkgs`, then configure
+          the `WINGET_TOKEN` repository secret (classic PAT with `public_repo` scope) to automate future updates.
+          EOF
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Publish update PR to microsoft/winget-pkgs
+        if: steps.check.outputs.enabled == 'true'
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: ItergenSystems.Rightstamp
+          version: ${{ needs.plan.outputs.version }}
+          installers-regex: '^rightstamp-.*-windows-(x86_64|arm64)\.zip$'
+          token: ${{ secrets.WINGET_TOKEN }}
+
+  publish-chocolatey:
+    name: Publish Chocolatey Package
+    needs: [plan, publish]
+    if: needs.plan.outputs.should_release == 'true' && needs.plan.outputs.prerelease != 'true' && needs.publish.result == 'success'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+
+      - name: Pack and push Chocolatey package
+        shell: pwsh
+        env:
+          CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:CHOCOLATEY_API_KEY)) {
+            Write-Host "::warning::CHOCOLATEY_API_KEY secret is not configured; skipping Chocolatey publish."
+            @"
+          ### Chocolatey publish skipped
+
+          Create a Chocolatey Community account, generate an API key, and store it as the ``CHOCOLATEY_API_KEY``
+          repository secret to enable automatic ``choco push`` on stable releases.
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            exit 0
+          }
+
+          $workDir = Join-Path $env:RUNNER_TEMP "choco-pkg"
+          if (Test-Path $workDir) { Remove-Item -Recurse -Force $workDir }
+          New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+
+          gh release download $env:RELEASE_TAG `
+            --repo $env:GITHUB_REPOSITORY `
+            --pattern SHA256SUMS `
+            --dir $workDir `
+            --clobber
+
+          python .github/scripts/render-package-manifests.py `
+            --version $env:RELEASE_VERSION `
+            --checksums (Join-Path $workDir "SHA256SUMS") `
+            --repo $env:GITHUB_REPOSITORY `
+            --choco-dir $workDir `
+            --license LICENSE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Push-Location $workDir
+          try {
+            choco pack rightstamp.nuspec
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            choco push "rightstamp.$($env:RELEASE_VERSION).nupkg" --source https://push.chocolatey.org/ --api-key $env:CHOCOLATEY_API_KEY
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
