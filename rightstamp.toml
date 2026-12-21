@@ -23,7 +23,7 @@ name = "apache-2.0"
 includes = [
   "CMakeLists.txt",
   "cmake/**",
-    "scripts/**",
+  "scripts/**",
   "src/**",
   "tests/**",
 ]

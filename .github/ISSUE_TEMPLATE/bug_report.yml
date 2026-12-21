@@ -1,0 +1,56 @@
+name: Bug report
+description: Report a bug or unexpected behaviour in Rightstamp
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe what happened and what you expected to happen.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Rightstamp version
+      description: Output of `rightstamp --version` (or the commit/action ref).
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Linux (x86_64)
+        - Linux (aarch64)
+        - macOS (arm64)
+        - macOS (x86_64)
+        - Windows (x86_64)
+        - Windows (arm64)
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: Installation method
+      options:
+        - install.sh / install.ps1
+        - GitHub Action (itergen-systems/Rightstamp)
+        - Pre-commit hook (rightstamp-hook.sh)
+        - GitHub Release archive
+        - Built from source
+  - type: textarea
+    id: config
+    attributes:
+      label: Minimal `rightstamp.toml`
+      description: Paste the smallest config that reproduces the issue (if applicable).
+      render: toml
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce & output
+      description: Provide minimal steps, a sample input file, the command run, and any error output.
+    validations:
+      required: true

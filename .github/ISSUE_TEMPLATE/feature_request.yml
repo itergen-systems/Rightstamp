@@ -1,0 +1,34 @@
+name: Feature request
+description: Suggest an improvement, built-in variable/filter, comment style, or CLI option
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the workflow or pain point this feature would solve.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you envision this working.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example usage
+      description: Optional example `rightstamp.toml`, template snippet, or CLI invocation.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Optional workarounds or alternative designs you have considered.
+  - type: checkboxes
+    id: implementation_interest
+    attributes:
+      label: Contribution approval (optional)
+      options:
+        - label: I would like to request approval to implement this change (external contributors must wait for maintainer approval before starting work)
