@@ -1,12 +1,18 @@
 # Contributing to Rightstamp
 
-Thank you for your interest in contributing to Rightstamp.
+Thank you for your interest in Rightstamp.
+
+## Contribution Policy
+
+Rightstamp is open source under the [Apache License, Version 2.0](LICENSE), and everyone is welcome to report bugs or request features via GitHub Issues.
+
+However, **code contributions (pull requests) are restricted to Itergen Systems employees and explicitly approved contributors.** Outside contributors must open an issue first and receive explicit approval from a maintainer before starting work or requesting collaborator access to open a pull request. Pull request creation on this repository is restricted to collaborators only.
 
 ## Ways to Contribute
 
 - **Bug reports and feature requests:** Open an issue with a clear description, your Rightstamp version and OS, and minimal reproduction steps where applicable.
 - **Security vulnerabilities:** Do **not** open a public issue. Follow [SECURITY.md](SECURITY.md) instead.
-- **Pull requests:** Fork the repository, create a branch for a single focused change, and open a pull request against `main`.
+- **Pull requests (employees & approved contributors only):** Create a branch for a single focused change and open a pull request against `main` once approved (or as an Itergen Systems team member).
 
 ## Development Setup
 
