@@ -453,15 +453,16 @@ jobs:
             mkdir -p "${pkg_dir}"
             tar -C "${pkg_dir}" -xzf "release-assets/rightstamp-${RELEASE_VERSION}-linux-${target_arch}.tar.gz" rightstamp
 
-            NFPM_VERSION="${RELEASE_VERSION}" NFPM_ARCH="${deb_arch}" NFPM_BIN="${pkg_dir}/rightstamp" \
-              "${tmp_dir}/nfpm" package \
-              --config .github/packaging/nfpm.yaml \
+            NFPM_VERSION="${RELEASE_VERSION}" NFPM_ARCH="${deb_arch}" NFPM_BIN="${pkg_dir}/rightstamp" NFPM_OUT="${pkg_dir}/nfpm.yaml" \
+              python3 -c 'import os, pathlib, re; t = pathlib.Path(".github/packaging/nfpm.yaml").read_text(encoding="utf-8"); t = re.sub(r"\$\{(NFPM_(?:VERSION|ARCH|BIN))\}", lambda m: os.environ[m.group(1)], t); pathlib.Path(os.environ["NFPM_OUT"]).write_text(t, encoding="utf-8")'
+
+            "${tmp_dir}/nfpm" package \
+              --config "${pkg_dir}/nfpm.yaml" \
               --packager deb \
               --target "release-assets/rightstamp_${RELEASE_VERSION}_${deb_arch}.deb"
 
-            NFPM_VERSION="${RELEASE_VERSION}" NFPM_ARCH="${deb_arch}" NFPM_BIN="${pkg_dir}/rightstamp" \
-              "${tmp_dir}/nfpm" package \
-              --config .github/packaging/nfpm.yaml \
+            "${tmp_dir}/nfpm" package \
+              --config "${pkg_dir}/nfpm.yaml" \
               --packager rpm \
               --target "release-assets/rightstamp-${RELEASE_VERSION}-1.${rpm_arch}.rpm"
           done
@@ -745,6 +746,7 @@ jobs:
         id: check
         env:
           WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ -z "${WINGET_TOKEN}" ]; then
             echo "::warning::WINGET_TOKEN secret is not configured; skipping Winget PR submission."
@@ -753,6 +755,15 @@ jobs:
 
           Submit the initial `ItergenSystems.Rightstamp` manifest PR to `microsoft/winget-pkgs`, then configure
           the `WINGET_TOKEN` repository secret (classic PAT with `public_repo` scope) to automate future updates.
+          EOF
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+          elif ! gh api repos/microsoft/winget-pkgs/contents/manifests/i/ItergenSystems/Rightstamp >/dev/null 2>&1; then
+            echo "::warning::ItergenSystems.Rightstamp is not yet merged in microsoft/winget-pkgs; skipping Winget PR submission."
+            cat >> "${GITHUB_STEP_SUMMARY}" <<'EOF'
+          ### Winget submission skipped
+
+          `ItergenSystems.Rightstamp` is not yet merged in `microsoft/winget-pkgs`. Once Microsoft approves and merges
+          the initial PR, future releases will automatically submit update PRs.
           EOF
             echo "enabled=false" >> "${GITHUB_OUTPUT}"
           else
