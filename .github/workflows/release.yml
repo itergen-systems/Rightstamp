@@ -117,7 +117,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.commit }}
-          lfs: true
 
       - name: Configure MSVC environment (Windows)
         if: runner.os == 'Windows'
@@ -289,7 +288,6 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.commit }}
           fetch-depth: 0
-          lfs: true
 
       - name: Install build tools (macOS)
         env:
@@ -479,7 +477,6 @@ jobs:
       - name: Push tag and create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          GIT_LFS_SKIP_PUSH: '1'
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
           RELEASE_TAG: ${{ needs.plan.outputs.tag }}
           RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}

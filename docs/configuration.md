@@ -25,14 +25,14 @@ completion, hover docs, and validation in JetBrains IDEs and VS Code (Taplo / Ev
 ### Top-Level Keys
 
 ```toml
-min_version = "0.2.0"
+min_version = "0.1.0"
 excludes = ["vendor/**", "build/**", "regex:\\.generated\\."]
 ```
 
 - `min_version` *(optional `string`, strict `X.Y.Z`)*: Minimum required Rightstamp SemVer version. Evaluated before all
   other configuration keys and templates so older local binaries immediately fail with an actionable upgrade message
-  rather than reporting unknown-key or unknown-filter errors. Pre-release and development builds (`0.2.0-rc.1`,
-  `0.2.0-dev+...`) satisfy `min_version = "0.2.0"`.
+  rather than reporting unknown-key or unknown-filter errors. Pre-release and development builds (`0.1.0-rc.1`,
+  `0.1.0-dev+...`) satisfy `min_version = "0.1.0"`.
 - `excludes` *(optional `string[]`)*: Global exclusion patterns evaluated before every `[[license]]` rule.
 
 ### `[git]`

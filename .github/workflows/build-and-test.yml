@@ -11,6 +11,9 @@ on:
         type: boolean
         default: true
 
+permissions:
+  contents: read
+
 concurrency:
   group: build-and-test-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
@@ -22,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.include_macos == false && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-15-intel", "windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'workflow_call' && inputs.include_macos == false && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-15-intel", "windows-latest"]') }}
     env:
       RELEASE_PRESET: ${{ matrix.os == 'windows-latest' && 'release-windows' || 'release' }}
 
@@ -31,7 +34,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          lfs: true
 
       - name: Configure MSVC environment (Windows)
         if: runner.os == 'Windows'

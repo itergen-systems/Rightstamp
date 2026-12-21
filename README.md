@@ -1,5 +1,10 @@
 # Rightstamp
 
+[![Release](https://img.shields.io/github/v/release/itergen-systems/Rightstamp)](https://github.com/itergen-systems/Rightstamp/releases/latest)
+[![Build & Test](https://github.com/itergen-systems/Rightstamp/actions/workflows/build-and-test.yml/badge.svg)](https://github.com/itergen-systems/Rightstamp/actions/workflows/build-and-test.yml)
+[![Lint](https://github.com/itergen-systems/Rightstamp/actions/workflows/lint.yml/badge.svg)](https://github.com/itergen-systems/Rightstamp/actions/workflows/lint.yml)
+[![License](https://img.shields.io/github/license/itergen-systems/Rightstamp)](LICENSE)
+
 Rightstamp is a lightweight, IDE-agnostic CLI tool for managing copyright headers in git repositories. It replaces editor-specific copyright plugins with a single repository-level setup that works consistently across any editor, language, and operating system.
 
 ## Overview
@@ -58,7 +63,7 @@ validation in JetBrains IDEs and VS Code):
 
 ```toml
 #:schema https://github.com/itergen-systems/Rightstamp/releases/latest/download/rightstamp.schema.json
-min_version = "0.2.0"
+min_version = "0.1.0"
 excludes = ["vendor/**", "node_modules/**", "rightstamp.toml"]
 
 [git]
@@ -190,6 +195,10 @@ You can also pin an exact release version, pass custom CLI arguments, or install
 - [Configuration, Scopes, Comment Styles & Years](docs/configuration.md)
 - [Templating, Built-in Variables & Filters](docs/templating.md)
 
-## Copyright
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
 
 Copyright (c) 2026 Itergen Systems Ltd.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md) for contribution policies, community guidelines, and vulnerability reporting.
