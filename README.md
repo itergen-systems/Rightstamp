@@ -1,6 +1,7 @@
 # Rightstamp
 
 [![Release](https://img.shields.io/github/v/release/itergen-systems/Rightstamp)](https://github.com/itergen-systems/Rightstamp/releases/latest)
+[![GitHub Marketplace](https://img.shields.io/badge/Marketplace-Rightstamp-blue?logo=github)](https://github.com/marketplace/actions/rightstamp)
 [![Build & Test](https://github.com/itergen-systems/Rightstamp/actions/workflows/build-and-test.yml/badge.svg)](https://github.com/itergen-systems/Rightstamp/actions/workflows/build-and-test.yml)
 [![Lint](https://github.com/itergen-systems/Rightstamp/actions/workflows/lint.yml/badge.svg)](https://github.com/itergen-systems/Rightstamp/actions/workflows/lint.yml)
 [![License](https://img.shields.io/github/license/itergen-systems/Rightstamp)](LICENSE)
