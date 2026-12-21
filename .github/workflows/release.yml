@@ -432,6 +432,40 @@ jobs:
           name: release-notes
           path: release-meta
 
+      - name: Build Linux .deb and .rpm packages (nFPM)
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          NFPM_VERSION_TOOL: '2.49.2'
+          NFPM_SHA256: '494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15'
+        run: |
+          tmp_dir=$(mktemp -d "${RUNNER_TEMP}/nfpm.XXXXXX")
+          trap 'rm -rf "${tmp_dir}"' EXIT
+
+          nfpm_archive="nfpm_${NFPM_VERSION_TOOL}_Linux_x86_64.tar.gz"
+          curl -fsSL -o "${tmp_dir}/${nfpm_archive}" \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION_TOOL}/${nfpm_archive}"
+          echo "${NFPM_SHA256}  ${tmp_dir}/${nfpm_archive}" | sha256sum -c -
+          tar -C "${tmp_dir}" -xzf "${tmp_dir}/${nfpm_archive}" nfpm
+
+          for entry in "x86_64:amd64:x86_64" "aarch64:arm64:aarch64"; do
+            IFS=':' read -r target_arch deb_arch rpm_arch <<< "${entry}"
+            pkg_dir="${tmp_dir}/bin-${target_arch}"
+            mkdir -p "${pkg_dir}"
+            tar -C "${pkg_dir}" -xzf "release-assets/rightstamp-${RELEASE_VERSION}-linux-${target_arch}.tar.gz" rightstamp
+
+            NFPM_VERSION="${RELEASE_VERSION}" NFPM_ARCH="${deb_arch}" NFPM_BIN="${pkg_dir}/rightstamp" \
+              "${tmp_dir}/nfpm" package \
+              --config .github/packaging/nfpm.yaml \
+              --packager deb \
+              --target "release-assets/rightstamp_${RELEASE_VERSION}_${deb_arch}.deb"
+
+            NFPM_VERSION="${RELEASE_VERSION}" NFPM_ARCH="${deb_arch}" NFPM_BIN="${pkg_dir}/rightstamp" \
+              "${tmp_dir}/nfpm" package \
+              --config .github/packaging/nfpm.yaml \
+              --packager rpm \
+              --target "release-assets/rightstamp-${RELEASE_VERSION}-1.${rpm_arch}.rpm"
+          done
+
       - name: Verify complete asset set and generate SHA256SUMS
         env:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
@@ -448,6 +482,10 @@ jobs:
             "rightstamp-${RELEASE_VERSION}-macos-x86_64.tar.gz"
             "rightstamp-${RELEASE_VERSION}-windows-x86_64.zip"
             "rightstamp-${RELEASE_VERSION}-windows-arm64.zip"
+            "rightstamp_${RELEASE_VERSION}_amd64.deb"
+            "rightstamp_${RELEASE_VERSION}_arm64.deb"
+            "rightstamp-${RELEASE_VERSION}-1.x86_64.rpm"
+            "rightstamp-${RELEASE_VERSION}-1.aarch64.rpm"
             "install.sh"
             "install.ps1"
             "rightstamp-hook.sh"
@@ -502,3 +540,91 @@ jobs:
             --notes-file release-meta/release-notes.md \
             "${prerelease_args[@]}" \
             release-assets/*
+
+  publish-packages:
+    name: Update Homebrew & Scoop Manifests
+    needs: [plan, publish]
+    if: needs.plan.outputs.should_release == 'true' && needs.plan.outputs.prerelease != 'true' && needs.publish.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+
+      - name: Update Homebrew tap and Scoop bucket
+        env:
+          PACKAGE_MANAGER_TOKEN: ${{ secrets.PACKAGE_MANAGER_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          if [ -z "${PACKAGE_MANAGER_TOKEN}" ]; then
+            echo "::warning::PACKAGE_MANAGER_TOKEN secret is not configured; skipping Homebrew & Scoop manifest updates."
+            cat >> "${GITHUB_STEP_SUMMARY}" <<'EOF'
+          ### Homebrew & Scoop update skipped
+
+          Configure the `PACKAGE_MANAGER_TOKEN` repository secret (a Fine-Grained PAT with **Contents: Read and write**
+          on `itergen-systems/homebrew-tap` and `itergen-systems/scoop-bucket`) to enable automatic manifest updates.
+          EOF
+            exit 0
+          fi
+
+          work_dir=$(mktemp -d "${RUNNER_TEMP}/pkg-manifests.XXXXXX")
+          trap 'rm -rf "${work_dir}"' EXIT
+
+          gh release download "${RELEASE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --pattern SHA256SUMS \
+            --dir "${work_dir}"
+
+          python3 .github/scripts/render-package-manifests.py \
+            --version "${RELEASE_VERSION}" \
+            --checksums "${work_dir}/SHA256SUMS" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --homebrew-out "${work_dir}/rightstamp.rb" \
+            --scoop-out "${work_dir}/rightstamp.json"
+
+          update_repo_file() {
+            local target_repo="$1"
+            local target_path="$2"
+            local local_file="$3"
+            local commit_msg="chore(rightstamp): update to v${RELEASE_VERSION}"
+
+            local existing_sha=""
+            existing_sha=$(GH_TOKEN="${PACKAGE_MANAGER_TOKEN}" gh api \
+              "repos/${target_repo}/contents/${target_path}" \
+              --jq '.sha' 2>/dev/null || true)
+
+            local new_b64
+            new_b64=$(base64 -w 0 < "${local_file}")
+
+            if [ -n "${existing_sha}" ]; then
+              local current_b64
+              current_b64=$(GH_TOKEN="${PACKAGE_MANAGER_TOKEN}" gh api \
+                "repos/${target_repo}/contents/${target_path}" \
+                --jq '.content' | tr -d '\n')
+              if [ "${current_b64}" = "${new_b64}" ]; then
+                echo "${target_repo}:${target_path} is already up to date."
+                return 0
+              fi
+              GH_TOKEN="${PACKAGE_MANAGER_TOKEN}" gh api -X PUT \
+                "repos/${target_repo}/contents/${target_path}" \
+                -f message="${commit_msg}" \
+                -f content="${new_b64}" \
+                -f sha="${existing_sha}" \
+                --jq '.commit.sha'
+            else
+              GH_TOKEN="${PACKAGE_MANAGER_TOKEN}" gh api -X PUT \
+                "repos/${target_repo}/contents/${target_path}" \
+                -f message="${commit_msg}" \
+                -f content="${new_b64}" \
+                --jq '.commit.sha'
+            fi
+          }
+
+          update_repo_file "itergen-systems/homebrew-tap" "Formula/rightstamp.rb" "${work_dir}/rightstamp.rb"
+          update_repo_file "itergen-systems/scoop-bucket" "bucket/rightstamp.json" "${work_dir}/rightstamp.json"

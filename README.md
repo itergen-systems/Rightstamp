@@ -19,13 +19,39 @@ Rightstamp is a lightweight, IDE-agnostic CLI tool for managing copyright header
 
 ## Installation
 
-### Linux, macOS, and Git for Windows (`sh`)
+### Homebrew (macOS & Linux)
+
+```sh
+brew install itergen-systems/tap/rightstamp
+```
+
+### Scoop (Windows)
+
+```powershell
+scoop bucket add itergen-systems https://github.com/itergen-systems/scoop-bucket
+scoop install rightstamp
+```
+
+### Debian / Ubuntu (`.deb`) & Fedora / RHEL (`.rpm`)
+
+Starting with the next release after `v0.1.1`, `.deb` and `.rpm` packages (`amd64`/`x86_64` and `arm64`/`aarch64`) are
+attached directly to each [GitHub Release](https://github.com/itergen-systems/Rightstamp/releases/latest):
+
+```sh
+# Debian / Ubuntu
+sudo apt install ./rightstamp_<version>_amd64.deb
+
+# Fedora / RHEL
+sudo dnf install ./rightstamp-<version>-1.x86_64.rpm
+```
+
+### Quick Install Script (Linux, macOS, and Git for Windows `sh`)
 
 ```sh
 curl -fsSL https://github.com/itergen-systems/Rightstamp/releases/latest/download/install.sh | sh
 ```
 
-### Windows (PowerShell)
+### Quick Install Script (Windows PowerShell)
 
 ```powershell
 irm https://github.com/itergen-systems/Rightstamp/releases/latest/download/install.ps1 | iex
