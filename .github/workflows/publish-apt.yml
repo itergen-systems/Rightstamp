@@ -1,0 +1,220 @@
+name: Publish APT Repository
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: 'Stable release version without leading v (e.g. 0.1.2)'
+        required: true
+        type: string
+    secrets:
+      PACKAGE_MANAGER_TOKEN:
+        required: false
+      APT_GPG_PRIVATE_KEY:
+        required: false
+      APT_GPG_PASSPHRASE:
+        required: false
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Existing stable release version without leading v (e.g. 0.1.2) - leave empty for latest release'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  publish-apt:
+    name: Update APT Repository
+    runs-on: ubuntu-latest
+    concurrency:
+      group: publish-apt
+      cancel-in-progress: false
+
+    steps:
+      - name: Update GPG-signed APT repository
+        env:
+          PACKAGE_MANAGER_TOKEN: ${{ secrets.PACKAGE_MANAGER_TOKEN }}
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ -z "${PACKAGE_MANAGER_TOKEN}" ] || [ -z "${APT_GPG_PRIVATE_KEY}" ]; then
+            echo "::warning::PACKAGE_MANAGER_TOKEN or APT_GPG_PRIVATE_KEY secret is not configured; skipping APT repository update."
+            cat >> "${GITHUB_STEP_SUMMARY}" <<'EOF'
+          ### APT repository update skipped
+
+          Configure both secrets to enable automatic updates to `itergen-systems/apt`:
+          - `PACKAGE_MANAGER_TOKEN`: Fine-Grained PAT with **Contents: Read and write** on `itergen-systems/apt` (alongside `homebrew-tap` and `scoop-bucket`).
+          - `APT_GPG_PRIVATE_KEY`: Raw ASCII-armored or base64-encoded private GPG key dedicated to signing the APT repository (plus optional `APT_GPG_PASSPHRASE`).
+          EOF
+            exit 0
+          fi
+
+          raw_version=$(printf '%s' "${INPUT_VERSION:-}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          if [ -z "${raw_version}" ]; then
+            raw_version=$(gh release view --repo "${GITHUB_REPOSITORY}" --json tagName --jq '.tagName')
+          fi
+          RELEASE_VERSION="${raw_version#v}"
+          if [[ ! "${RELEASE_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid stable release version '${raw_version}'. Expected X.Y.Z (with optional leading 'v')."
+            exit 1
+          fi
+          RELEASE_TAG="v${RELEASE_VERSION}"
+
+          command -v dpkg-scanpackages >/dev/null 2>&1 && command -v apt-ftparchive >/dev/null 2>&1 || {
+            sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils
+          }
+
+          work_dir=$(mktemp -d "${RUNNER_TEMP}/apt-update.XXXXXX")
+          chmod 700 "${work_dir}"
+          gnupg_dir="${work_dir}/gnupg"
+          mkdir -p "${gnupg_dir}"
+          chmod 700 "${gnupg_dir}"
+          trap 'rm -rf "${work_dir}"' EXIT
+
+          export GNUPGHOME="${gnupg_dir}"
+          printf '%s\n' "allow-loopback-pinentry" > "${gnupg_dir}/gpg-agent.conf"
+          chmod 600 "${gnupg_dir}/gpg-agent.conf"
+
+          key_file="${work_dir}/private.key"
+          touch "${key_file}"
+          chmod 600 "${key_file}"
+          KEY_FILE="${key_file}" python3 - <<'PY'
+          import base64
+          import binascii
+          import os
+          import pathlib
+          import re
+          import sys
+
+          raw = os.environ.get("APT_GPG_PRIVATE_KEY", "").lstrip("\ufeff").strip()
+          key_path = pathlib.Path(os.environ["KEY_FILE"])
+
+          if "-----BEGIN PGP" in raw:
+              if "\n" not in raw and "\\n" in raw:
+                  raw = raw.replace("\\r\\n", "\n").replace("\\n", "\n")
+              text = raw.replace("\r\n", "\n").replace("\r", "\n")
+              if not text.endswith("\n"):
+                  text += "\n"
+              data = text.encode("utf-8")
+          else:
+              compact = re.sub(r"\s+", "", raw)
+              try:
+                  decoded = base64.b64decode(compact, validate=True)
+              except (binascii.Error, ValueError):
+                  print(
+                      "::error::APT_GPG_PRIVATE_KEY is neither an ASCII-armored OpenPGP key block nor valid base64. "
+                      "Export it with 'gpg --armor --export-secret-keys <KEY_ID>' and update the secret.",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+
+              if decoded.startswith((b"\xff\xfe", b"\xfe\xff")):
+                  text = decoded.decode("utf-16").replace("\r\n", "\n").replace("\r", "\n")
+                  if not text.endswith("\n"):
+                      text += "\n"
+                  data = text.encode("utf-8")
+              elif b"-----BEGIN PGP" in decoded:
+                  data = decoded.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+                  if not data.endswith(b"\n"):
+                      data += b"\n"
+              else:
+                  data = decoded
+
+          if b"-----BEGIN PGP PUBLIC KEY BLOCK-----" in data and b"-----BEGIN PGP PRIVATE KEY BLOCK-----" not in data:
+              print(
+                  "::error::APT_GPG_PRIVATE_KEY contains a public key block instead of a private key. "
+                  "Export the secret key with 'gpg --armor --export-secret-keys <KEY_ID>' and update the secret.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          key_path.write_bytes(data)
+          PY
+
+          gpg_auth_args=()
+          if [ -n "${APT_GPG_PASSPHRASE}" ]; then
+            pass_file="${work_dir}/passphrase"
+            touch "${pass_file}"
+            chmod 600 "${pass_file}"
+            printf '%s\n' "${APT_GPG_PASSPHRASE}" > "${pass_file}"
+            gpg_auth_args=(--pinentry-mode loopback --passphrase-file "${pass_file}")
+          fi
+
+          import_args=(--batch)
+          if [ "${#gpg_auth_args[@]}" -gt 0 ]; then
+            import_args+=("${gpg_auth_args[@]}")
+          fi
+          if ! gpg "${import_args[@]}" --import "${key_file}"; then
+            echo "::error::Failed to import APT_GPG_PRIVATE_KEY. Ensure it is an ASCII-armored (or base64-encoded) OpenPGP private key exported via 'gpg --armor --export-secret-keys <KEY_ID>' and that APT_GPG_PASSPHRASE matches if the key is passphrase-protected."
+            exit 1
+          fi
+          rm -f "${key_file}"
+
+          key_fpr=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')
+          if [ -z "${key_fpr}" ]; then
+            echo "::error::Failed to read GPG key fingerprint from APT_GPG_PRIVATE_KEY."
+            exit 1
+          fi
+
+          git clone "https://x-access-token:${PACKAGE_MANAGER_TOKEN}@github.com/itergen-systems/apt.git" "${work_dir}/apt"
+          repo_dir="${work_dir}/apt"
+          pool_dir="${repo_dir}/pool/main/r/rightstamp"
+          mkdir -p "${pool_dir}"
+
+          gh release download "${RELEASE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --pattern "rightstamp_${RELEASE_VERSION}_amd64.deb" \
+            --pattern "rightstamp_${RELEASE_VERSION}_arm64.deb" \
+            --dir "${pool_dir}" \
+            --clobber
+
+          gpg --batch --yes --armor --export "${key_fpr}" > "${repo_dir}/gpg.key"
+          gpg --batch --yes --export "${key_fpr}" > "${repo_dir}/itergen-systems.gpg"
+
+          (
+            cd "${repo_dir}"
+            for arch in amd64 arm64; do
+              pkg_out="dists/stable/main/binary-${arch}"
+              mkdir -p "${pkg_out}"
+              dpkg-scanpackages --multiversion --arch "${arch}" pool/main > "${pkg_out}/Packages"
+              gzip -9 -k -f "${pkg_out}/Packages"
+            done
+
+            rm -f dists/stable/Release dists/stable/Release.gpg dists/stable/InRelease
+
+            apt-ftparchive \
+              -o APT::FTPArchive::Release::Origin="Itergen Systems" \
+              -o APT::FTPArchive::Release::Label="Itergen Systems APT Repository" \
+              -o APT::FTPArchive::Release::Suite="stable" \
+              -o APT::FTPArchive::Release::Codename="stable" \
+              -o APT::FTPArchive::Release::Architectures="amd64 arm64" \
+              -o APT::FTPArchive::Release::Components="main" \
+              -o APT::FTPArchive::Release::Description="Official APT repository for Itergen Systems packages" \
+              release dists/stable > "${work_dir}/Release"
+            mv "${work_dir}/Release" dists/stable/Release
+
+            sign_args=(--batch --yes --digest-algo SHA256 --default-key "${key_fpr}")
+            if [ "${#gpg_auth_args[@]}" -gt 0 ]; then
+              sign_args+=("${gpg_auth_args[@]}")
+            fi
+            gpg "${sign_args[@]}" --armor --detach-sign -o dists/stable/Release.gpg dists/stable/Release
+            gpg "${sign_args[@]}" --clearsign -o dists/stable/InRelease dists/stable/Release
+
+            gpg --batch --verify dists/stable/Release.gpg dists/stable/Release
+            gpg --batch --verify dists/stable/InRelease
+
+            git config user.name "Itergen Systems Release Bot"
+            git config user.email "admin@itergen.net"
+            git add pool dists gpg.key itergen-systems.gpg
+            if git diff --cached --quiet; then
+              echo "APT repository is already up to date."
+              exit 0
+            fi
+            git commit -m "chore(rightstamp): publish v${RELEASE_VERSION}"
+            git push origin main
+          )
