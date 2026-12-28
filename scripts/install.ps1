@@ -478,6 +478,45 @@ function Write-StepMessage
     Write-Host $Message
 }
 
+function ConvertTo-TomlString
+{
+    param([string]$Value)
+    return $Value.Replace('\', '\\').Replace('"', '\"')
+}
+
+function Write-InstallReceipt
+{
+    param(
+        [Parameter(Mandatory)][hashtable]$VendorInfo,
+        [Parameter(Mandatory)][string]$ReceiptScope,
+        [Parameter(Mandatory)][bool]$PathModified
+    )
+
+    $isCustom = [string]::IsNullOrEmpty($VendorInfo.AppDir)
+    $receiptPath = if ($isCustom)
+    {
+        Join-Path $VendorInfo.BinDir '.rightstamp-install.toml'
+    }
+    else
+    {
+        Join-Path $VendorInfo.AppDir 'install.toml'
+    }
+
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add('schema_version = 1')
+    $lines.Add('install_method = "standalone"')
+    $lines.Add("scope = `"$( ConvertTo-TomlString $ReceiptScope.ToLowerInvariant() )`"")
+    $lines.Add("modify_path = $( if ($PathModified) { 'true' } else { 'false' } )")
+    if (-not $isCustom)
+    {
+        $lines.Add("app_dir = `"$( ConvertTo-TomlString $VendorInfo.AppDir )`"")
+    }
+    $lines.Add("bin_dir = `"$( ConvertTo-TomlString $VendorInfo.BinDir )`"")
+
+    $content = ($lines -join "`n") + "`n"
+    [System.IO.File]::WriteAllText($receiptPath, $content, (New-Object System.Text.UTF8Encoding($false)))
+}
+
 try
 {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -548,6 +587,11 @@ try
         elseif (Test-Path -LiteralPath $vendorInfo.ExePath)
         {
             Remove-Item -LiteralPath $vendorInfo.ExePath -Force
+            $customReceipt = Join-Path $vendorInfo.BinDir '.rightstamp-install.toml'
+            if (Test-Path -LiteralPath $customReceipt)
+            {
+                Remove-Item -LiteralPath $customReceipt -Force -ErrorAction SilentlyContinue
+            }
             Write-StepMessage "  Removed $( $vendorInfo.ExePath )"
         }
         else
@@ -618,7 +662,22 @@ try
             Copy-Item -LiteralPath $extractedExe -Destination $vendorInfo.ExePath -Force
             Write-StepMessage "  Installed binary: $( $vendorInfo.ExePath )"
 
-            if (-not $NoModifyPath -and -not $InstallDir)
+            $receiptScope = if ($InstallDir)
+            {
+                'custom'
+            }
+            elseif ($Scope)
+            {
+                $Scope
+            }
+            else
+            {
+                'user'
+            }
+            $pathWillBeModified = (-not $NoModifyPath) -and (-not $InstallDir)
+            Write-InstallReceipt -VendorInfo $vendorInfo -ReceiptScope $receiptScope -PathModified $pathWillBeModified
+
+            if ($pathWillBeModified)
             {
                 Update-RegistryPath -Action 'Add' -Target $regScope -Directory $vendorInfo.BinDir
                 Write-StepMessage "  Added '$( $vendorInfo.BinDir )' to Windows $regScope PATH."

@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-#include "git/processRunner.hpp"
+#include "util/processRunner.hpp"
 
 #include <array>
 #include <cstddef>
@@ -35,12 +35,16 @@
 #include <algorithm>
 #include <cwctype>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <thread>
+// clang-format off
 #include <windows.h>
+#include <shellapi.h>
+// clang-format on
 
-namespace rightstamp::git {
+namespace rightstamp::util {
 
 namespace {
 
@@ -102,7 +106,7 @@ std::wstring quoteWindowsArg(std::wstring_view arg) {
 		}
 
 		if (arg[i] == L'"') {
-			quoted.append(backslashes * 2 + 1, L'\\');
+			quoted.append((backslashes * 2) + 1, L'\\');
 			quoted.push_back(L'"');
 		} else {
 			quoted.append(backslashes, L'\\');
@@ -146,7 +150,7 @@ std::wstring buildEnvironmentBlock(const std::vector<std::pair<std::string, std:
 		const wchar_t* cursor = rawEnv;
 		while (*cursor != L'\0') {
 			const std::wstring_view entry{cursor};
-			cursor += entry.size() + 1;
+			std::advance(cursor, static_cast<std::ptrdiff_t>(entry.size() + 1));
 			const std::size_t eqPos = entry.find(L'=', entry.starts_with(L'=') ? 1 : 0);
 			if (eqPos != std::wstring_view::npos) {
 				envMap.insert_or_assign(std::wstring{entry.substr(0, eqPos)}, std::wstring{entry.substr(eqPos + 1)});
@@ -254,31 +258,33 @@ std::optional<std::wstring> resolveOnPath(std::wstring_view command) {
 	return std::nullopt;
 }
 
+Result<std::wstring, std::string> resolveApplicationPath(std::string_view command) {
+	const std::wstring commandWide = utf8ToWide(command);
+	if (hasDirectoryComponent(commandWide)) {
+		return Result<std::wstring, std::string>::ok(std::wstring{});
+	}
+	auto resolved = resolveOnPath(commandWide);
+	if (!resolved.has_value()) {
+		return Result<std::wstring, std::string>::err(
+		    "failed to execute '" + std::string{command} + "': not found in any absolute PATH directory");
+	}
+	return Result<std::wstring, std::string>::ok(std::move(*resolved));
+}
+
 } // namespace
 
-util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& request) {
+Result<ProcessOutput, std::string> runProcess(const ProcessRequest& request) {
 	if (request.args.empty()) {
-		return util::Result<ProcessOutput, std::string>::err("process command cannot be empty");
+		return Result<ProcessOutput, std::string>::err("process command cannot be empty");
 	}
 
-	// A bare command name is resolved here, from PATH only, and handed to CreateProcessW as an
-	// absolute application path so that it performs no search of its own. A command that already
-	// names a directory is passed through unchanged: CreateProcessW does not search for those.
-	const std::wstring commandWide = utf8ToWide(request.args.front());
-	std::wstring applicationPath;
-	const wchar_t* applicationPtr = nullptr;
-	if (!hasDirectoryComponent(commandWide)) {
-		auto resolved = resolveOnPath(commandWide);
-		if (!resolved.has_value()) {
-			return util::Result<ProcessOutput, std::string>::err(
-			    "failed to execute '" + request.args.front() + "': not found in any absolute PATH directory");
-		}
-		applicationPath = std::move(*resolved);
-		applicationPtr = applicationPath.c_str();
+	auto appPathRes = resolveApplicationPath(request.args.front());
+	if (!appPathRes) {
+		return Result<ProcessOutput, std::string>::err(std::move(appPathRes).error());
 	}
+	const std::wstring applicationPath = std::move(appPathRes).value();
+	const wchar_t* applicationPtr = applicationPath.empty() ? nullptr : applicationPath.c_str();
 
-	// Second layer: programs started by the child (and any later search made here) must not pick
-	// executables out of the current directory either.
 	SetEnvironmentVariableW(L"NoDefaultCurrentDirectoryInExePath", L"1");
 
 	SECURITY_ATTRIBUTES sa{};
@@ -288,7 +294,7 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 	HANDLE stdoutReadRaw = nullptr;
 	HANDLE stdoutWriteRaw = nullptr;
 	if (CreatePipe(&stdoutReadRaw, &stdoutWriteRaw, &sa, 0) == 0) {
-		return util::Result<ProcessOutput, std::string>::err(
+		return Result<ProcessOutput, std::string>::err(
 		    "failed to create stdout pipe: " + formatWin32Error(GetLastError()));
 	}
 	HandleGuard stdoutRead{stdoutReadRaw};
@@ -298,7 +304,7 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 	HANDLE stderrReadRaw = nullptr;
 	HANDLE stderrWriteRaw = nullptr;
 	if (CreatePipe(&stderrReadRaw, &stderrWriteRaw, &sa, 0) == 0) {
-		return util::Result<ProcessOutput, std::string>::err(
+		return Result<ProcessOutput, std::string>::err(
 		    "failed to create stderr pipe: " + formatWin32Error(GetLastError()));
 	}
 	HandleGuard stderrRead{stderrReadRaw};
@@ -338,7 +344,7 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 	    CreateProcessW(applicationPtr, cmdLine.data(), nullptr, nullptr, TRUE, creationFlags, envPtr, cwdPtr, &si, &pi);
 	if (started == 0) {
 		const DWORD err = GetLastError();
-		return util::Result<ProcessOutput, std::string>::err(
+		return Result<ProcessOutput, std::string>::err(
 		    "failed to execute '" + request.args.front() + "': " + formatWin32Error(err));
 	}
 
@@ -360,14 +366,147 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 	DWORD rawExitCode = 1;
 	GetExitCodeProcess(processHandle.handle, &rawExitCode);
 
-	return util::Result<ProcessOutput, std::string>::ok(ProcessOutput{
+	return Result<ProcessOutput, std::string>::ok(ProcessOutput{
 	    .exitCode = static_cast<int>(rawExitCode),
 	    .stdoutData = std::move(stdoutData),
 	    .stderrData = std::move(stderrData),
 	});
 }
 
-} // namespace rightstamp::git
+Result<int, std::string> runInteractiveProcess(const ProcessRequest& request) {
+	if (request.args.empty()) {
+		return Result<int, std::string>::err("process command cannot be empty");
+	}
+
+	auto appPathRes = resolveApplicationPath(request.args.front());
+	if (!appPathRes) {
+		return Result<int, std::string>::err(std::move(appPathRes).error());
+	}
+	const std::wstring applicationPath = std::move(appPathRes).value();
+	const wchar_t* applicationPtr = applicationPath.empty() ? nullptr : applicationPath.c_str();
+
+	SetEnvironmentVariableW(L"NoDefaultCurrentDirectoryInExePath", L"1");
+
+	STARTUPINFOW si{};
+	si.cb = sizeof(STARTUPINFOW);
+
+	PROCESS_INFORMATION pi{};
+	std::wstring cmdLine = buildCommandLine(request.args);
+
+	std::wstring cwdWide;
+	const wchar_t* cwdPtr = nullptr;
+	if (!request.workingDirectory.empty()) {
+		cwdWide = request.workingDirectory.wstring();
+		cwdPtr = cwdWide.c_str();
+	}
+
+	std::wstring envBlock;
+	void* envPtr = nullptr;
+	DWORD creationFlags = 0;
+	if (!request.envOverrides.empty()) {
+		envBlock = buildEnvironmentBlock(request.envOverrides);
+		envPtr = envBlock.data();
+		creationFlags |= CREATE_UNICODE_ENVIRONMENT;
+	}
+
+	const BOOL started =
+	    CreateProcessW(applicationPtr, cmdLine.data(), nullptr, nullptr, TRUE, creationFlags, envPtr, cwdPtr, &si, &pi);
+	if (started == 0) {
+		return Result<int, std::string>::err(
+		    "failed to execute '" + request.args.front() + "': " + formatWin32Error(GetLastError()));
+	}
+
+	HandleGuard processHandle{pi.hProcess};
+	HandleGuard threadHandle{pi.hThread};
+
+	WaitForSingleObject(processHandle.handle, INFINITE);
+
+	DWORD rawExitCode = 1;
+	GetExitCodeProcess(processHandle.handle, &rawExitCode);
+	return Result<int, std::string>::ok(static_cast<int>(rawExitCode));
+}
+
+Result<void, std::string> spawnDetachedProcess(const ProcessRequest& request) {
+	if (request.args.empty()) {
+		return Result<void, std::string>::err("process command cannot be empty");
+	}
+
+	auto appPathRes = resolveApplicationPath(request.args.front());
+	if (!appPathRes) {
+		return Result<void, std::string>::err(std::move(appPathRes).error());
+	}
+	const std::wstring applicationPath = std::move(appPathRes).value();
+	const wchar_t* applicationPtr = applicationPath.empty() ? nullptr : applicationPath.c_str();
+
+	SetEnvironmentVariableW(L"NoDefaultCurrentDirectoryInExePath", L"1");
+
+	STARTUPINFOW si{};
+	si.cb = sizeof(STARTUPINFOW);
+
+	PROCESS_INFORMATION pi{};
+	std::wstring cmdLine = buildCommandLine(request.args);
+
+	std::wstring cwdWide;
+	const wchar_t* cwdPtr = nullptr;
+	if (!request.workingDirectory.empty()) {
+		cwdWide = request.workingDirectory.wstring();
+		cwdPtr = cwdWide.c_str();
+	}
+
+	std::wstring envBlock;
+	void* envPtr = nullptr;
+	DWORD creationFlags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+	if (!request.envOverrides.empty()) {
+		envBlock = buildEnvironmentBlock(request.envOverrides);
+		envPtr = envBlock.data();
+		creationFlags |= CREATE_UNICODE_ENVIRONMENT;
+	}
+
+	const BOOL started = CreateProcessW(
+	    applicationPtr, cmdLine.data(), nullptr, nullptr, FALSE, creationFlags, envPtr, cwdPtr, &si, &pi);
+	if (started == 0) {
+		return Result<void, std::string>::err(
+		    "failed to spawn detached process '" + request.args.front() + "': " + formatWin32Error(GetLastError()));
+	}
+
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
+	return Result<void, std::string>::ok();
+}
+
+Result<int, std::string> runElevatedWindowsProcess(
+    const std::filesystem::path& executablePath, const std::vector<std::string>& args, bool waitForExit) {
+	const std::wstring fileWide = executablePath.wstring();
+	const std::wstring paramsWide = buildCommandLine(args);
+
+	SHELLEXECUTEINFOW sei{};
+	sei.cbSize = sizeof(SHELLEXECUTEINFOW);
+	sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+	sei.lpVerb = L"runas";
+	sei.lpFile = fileWide.c_str();
+	sei.lpParameters = paramsWide.c_str();
+	sei.nShow = SW_HIDE;
+
+	if (ShellExecuteExW(&sei) == FALSE) {
+		const DWORD err = GetLastError();
+		if (err == ERROR_CANCELLED) {
+			return Result<int, std::string>::err("Administrator elevation was cancelled by the user");
+		}
+		return Result<int, std::string>::err("failed to launch elevated process: " + formatWin32Error(err));
+	}
+
+	HandleGuard processHandle{sei.hProcess};
+	if (!waitForExit || processHandle.handle == nullptr) {
+		return Result<int, std::string>::ok(0);
+	}
+
+	WaitForSingleObject(processHandle.handle, INFINITE);
+	DWORD rawExitCode = 1;
+	GetExitCodeProcess(processHandle.handle, &rawExitCode);
+	return Result<int, std::string>::ok(static_cast<int>(rawExitCode));
+}
+
+} // namespace rightstamp::util
 
 #else
 
@@ -381,7 +520,7 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 #include <sys/wait.h>
 #include <unistd.h>
 
-namespace rightstamp::git {
+namespace rightstamp::util {
 
 namespace {
 
@@ -408,8 +547,7 @@ struct FdGuard {
 	}
 };
 
-[[noreturn]] void execChildProcess(const ProcessRequest& request, FdGuard& stdoutRead, FdGuard& stdoutWrite,
-    FdGuard& stderrRead, FdGuard& stderrWrite) {
+[[noreturn]] void execWithArgs(const ProcessRequest& request) {
 	if (!request.workingDirectory.empty()) {
 		if (::chdir(request.workingDirectory.c_str()) != 0) {
 			::_exit(127);
@@ -420,6 +558,20 @@ struct FdGuard {
 		::setenv(key.c_str(), val.c_str(), 1);
 	}
 
+	std::vector<std::string> mutableArgs = request.args;
+	std::vector<char*> argv;
+	argv.reserve(mutableArgs.size() + 1);
+	for (std::string& arg : mutableArgs) {
+		argv.push_back(arg.data());
+	}
+	argv.push_back(nullptr);
+
+	::execvp(argv.front(), argv.data());
+	::_exit(127);
+}
+
+[[noreturn]] void execChildProcess(const ProcessRequest& request, FdGuard& stdoutRead, FdGuard& stdoutWrite,
+    FdGuard& stderrRead, FdGuard& stderrWrite) {
 	const int devNull = ::open("/dev/null", O_RDONLY);
 	if (devNull >= 0) {
 		::dup2(devNull, STDIN_FILENO);
@@ -434,16 +586,7 @@ struct FdGuard {
 	stderrRead.reset();
 	stderrWrite.reset();
 
-	std::vector<std::string> mutableArgs = request.args;
-	std::vector<char*> argv;
-	argv.reserve(mutableArgs.size() + 1);
-	for (std::string& arg : mutableArgs) {
-		argv.push_back(arg.data());
-	}
-	argv.push_back(nullptr);
-
-	::execvp(argv.front(), argv.data());
-	::_exit(127);
+	execWithArgs(request);
 }
 
 bool readPipeChunk(int fd, std::string& dest) {
@@ -512,14 +655,14 @@ int waitForChild(pid_t pid) {
 
 } // namespace
 
-util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& request) {
+Result<ProcessOutput, std::string> runProcess(const ProcessRequest& request) {
 	if (request.args.empty()) {
-		return util::Result<ProcessOutput, std::string>::err("process command cannot be empty");
+		return Result<ProcessOutput, std::string>::err("process command cannot be empty");
 	}
 
 	std::array<int, 2> stdoutPipe{-1, -1};
 	if (::pipe(stdoutPipe.data()) != 0) {
-		return util::Result<ProcessOutput, std::string>::err(
+		return Result<ProcessOutput, std::string>::err(
 		    std::string{"failed to create stdout pipe: "} + std::strerror(errno));
 	}
 	FdGuard stdoutRead{stdoutPipe[0]};
@@ -527,7 +670,7 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 
 	std::array<int, 2> stderrPipe{-1, -1};
 	if (::pipe(stderrPipe.data()) != 0) {
-		return util::Result<ProcessOutput, std::string>::err(
+		return Result<ProcessOutput, std::string>::err(
 		    std::string{"failed to create stderr pipe: "} + std::strerror(errno));
 	}
 	FdGuard stderrRead{stderrPipe[0]};
@@ -535,7 +678,7 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 
 	const pid_t pid = ::fork();
 	if (pid < 0) {
-		return util::Result<ProcessOutput, std::string>::err(std::string{"fork failed: "} + std::strerror(errno));
+		return Result<ProcessOutput, std::string>::err(std::string{"fork failed: "} + std::strerror(errno));
 	}
 
 	if (pid == 0) {
@@ -550,13 +693,53 @@ util::Result<ProcessOutput, std::string> runProcess(const ProcessRequest& reques
 	drainPipesPoll(stdoutRead.fd, stderrRead.fd, stdoutData, stderrData);
 
 	const int exitCode = waitForChild(pid);
-	return util::Result<ProcessOutput, std::string>::ok(ProcessOutput{
+	return Result<ProcessOutput, std::string>::ok(ProcessOutput{
 	    .exitCode = exitCode,
 	    .stdoutData = std::move(stdoutData),
 	    .stderrData = std::move(stderrData),
 	});
 }
 
-} // namespace rightstamp::git
+Result<int, std::string> runInteractiveProcess(const ProcessRequest& request) {
+	if (request.args.empty()) {
+		return Result<int, std::string>::err("process command cannot be empty");
+	}
+
+	const pid_t pid = ::fork();
+	if (pid < 0) {
+		return Result<int, std::string>::err(std::string{"fork failed: "} + std::strerror(errno));
+	}
+	if (pid == 0) {
+		execWithArgs(request);
+	}
+	return Result<int, std::string>::ok(waitForChild(pid));
+}
+
+Result<void, std::string> spawnDetachedProcess(const ProcessRequest& request) {
+	if (request.args.empty()) {
+		return Result<void, std::string>::err("process command cannot be empty");
+	}
+
+	const pid_t pid = ::fork();
+	if (pid < 0) {
+		return Result<void, std::string>::err(std::string{"fork failed: "} + std::strerror(errno));
+	}
+	if (pid == 0) {
+		(void)::setsid();
+		const int devNull = ::open("/dev/null", O_RDWR);
+		if (devNull >= 0) {
+			::dup2(devNull, STDIN_FILENO);
+			::dup2(devNull, STDOUT_FILENO);
+			::dup2(devNull, STDERR_FILENO);
+			if (devNull > STDERR_FILENO) {
+				::close(devNull);
+			}
+		}
+		execWithArgs(request);
+	}
+	return Result<void, std::string>::ok();
+}
+
+} // namespace rightstamp::util
 
 #endif

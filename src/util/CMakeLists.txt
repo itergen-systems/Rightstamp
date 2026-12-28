@@ -16,10 +16,16 @@
 add_library(rightstamp_util STATIC
 	pathUtil.cpp
 	pathUtil.hpp
+	processRunner.cpp
+	processRunner.hpp
 	propertyValue.hpp
 	regexPattern.cpp
 	regexPattern.hpp
 	result.hpp
+	semver.cpp
+	semver.hpp
+	sha256.cpp
+	sha256.hpp
 )
 add_library(rightstamp::util ALIAS rightstamp_util)
 

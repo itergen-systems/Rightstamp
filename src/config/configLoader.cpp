@@ -19,9 +19,9 @@
 
 #include "style/styleRegistry.hpp"
 #include "templating/templateEngine.hpp"
+#include "util/semver.hpp"
 
 #include <algorithm>
-#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -39,68 +39,6 @@
 namespace rightstamp::config {
 
 namespace {
-
-struct SemVerCore {
-	int major = 0;
-	int minor = 0;
-	int patch = 0;
-
-	[[nodiscard]] constexpr auto operator<=>(const SemVerCore&) const noexcept = default;
-};
-
-std::optional<int> parseStrictVersionComponent(std::string_view part) {
-	if (part.empty()) {
-		return std::nullopt;
-	}
-	if (part.size() > 1 && part[0] == '0') {
-		return std::nullopt;
-	}
-	int value = 0;
-	for (const char ch : part) {
-		if (ch < '0' || ch > '9') {
-			return std::nullopt;
-		}
-		if (value > 100000000) {
-			return std::nullopt;
-		}
-		value = (value * 10) + static_cast<int>(ch - '0');
-	}
-	return value;
-}
-
-std::optional<SemVerCore> parseStrictSemVerCore(std::string_view raw) {
-	const std::size_t firstDot = raw.find('.');
-	if (firstDot == std::string_view::npos) {
-		return std::nullopt;
-	}
-	const std::size_t secondDot = raw.find('.', firstDot + 1);
-	if (secondDot == std::string_view::npos) {
-		return std::nullopt;
-	}
-	if (raw.find('.', secondDot + 1) != std::string_view::npos) {
-		return std::nullopt;
-	}
-
-	const auto major = parseStrictVersionComponent(raw.substr(0, firstDot));
-	const auto minor = parseStrictVersionComponent(raw.substr(firstDot + 1, secondDot - firstDot - 1));
-	const auto patch = parseStrictVersionComponent(raw.substr(secondDot + 1));
-	if (!major.has_value() || !minor.has_value() || !patch.has_value()) {
-		return std::nullopt;
-	}
-	return SemVerCore{.major = *major, .minor = *minor, .patch = *patch};
-}
-
-std::optional<SemVerCore> extractRunningSemVerCore(std::string_view runningVersion) {
-	std::string_view corePart = runningVersion;
-	if (corePart.starts_with('v')) {
-		corePart.remove_prefix(1);
-	}
-	const std::size_t suffixPos = corePart.find_first_of("-+");
-	if (suffixPos != std::string_view::npos) {
-		corePart = corePart.substr(0, suffixPos);
-	}
-	return parseStrictSemVerCore(corePart);
-}
 
 std::optional<std::size_t> nodeLine(const toml::node& node) {
 	const auto beginLine = node.source().begin.line;
@@ -136,7 +74,7 @@ MinVersionStatus evaluateMinVersion(
 	}
 
 	const std::string& requiredRaw = minVerStr->get();
-	const auto requiredCore = parseStrictSemVerCore(requiredRaw);
+	const auto requiredCore = util::parseStrictSemVer(requiredRaw);
 	if (!requiredCore.has_value()) {
 		addDiagnostic(diagnostics, "root", "min_version", nodeLine(*minVerNode),
 		    "invalid SemVer '" + requiredRaw + "' (expected strict 'X.Y.Z', e.g. '0.2.0')");
@@ -144,7 +82,7 @@ MinVersionStatus evaluateMinVersion(
 	}
 
 	config.minVersion = requiredRaw;
-	const auto runningCore = extractRunningSemVerCore(runningVersion);
+	const auto runningCore = util::extractSemVerCore(runningVersion);
 	if (runningCore.has_value() && *runningCore < *requiredCore) {
 		const std::string message = "configuration requires Rightstamp >= " + requiredRaw + " (running " +
 		    std::string{runningVersion} + "); please upgrade Rightstamp";

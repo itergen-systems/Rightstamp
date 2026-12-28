@@ -23,8 +23,10 @@
 #include "config/configLoader.hpp"
 #include "engine/pipeline.hpp"
 #include "git/gitCliHistoryProvider.hpp"
+#include "self/selfManager.hpp"
 
 #include <filesystem>
+#include <iostream>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -94,6 +96,41 @@ void printReports(
 	}
 }
 
+std::optional<ExitCode> tryHandleImmediateCommand(const cli::CliOptions& opts, std::ostream& out, std::ostream& err) {
+	switch (opts.command) {
+		case cli::Command::Help:
+			out << cli::usageText();
+			return ExitCode::Ok;
+		case cli::Command::Version:
+			out << "rightstamp " << version() << '\n';
+			return ExitCode::Ok;
+		case cli::Command::SelfHelp:
+			out << cli::selfUsageText();
+			return ExitCode::Ok;
+		case cli::Command::SelfUpdate: {
+			const self::SelfUpdateOptions updateOpts{
+			    .targetVersion = opts.targetVersion,
+			    .checkOnly = opts.checkOnly,
+			    .verbosity = opts.verbosity,
+			};
+			const auto selfCode = self::runSelfUpdate(updateOpts, out, err);
+			return selfCode == self::SelfExitCode::Ok ? ExitCode::Ok : ExitCode::Error;
+		}
+		case cli::Command::SelfUninstall: {
+			const self::SelfUninstallOptions uninstallOpts{
+			    .assumeYes = opts.assumeYes,
+			    .verbosity = opts.verbosity,
+			};
+			const auto selfCode = self::runSelfUninstall(uninstallOpts, std::cin, out, err);
+			return selfCode == self::SelfExitCode::Ok ? ExitCode::Ok : ExitCode::Error;
+		}
+		case cli::Command::Check:
+		case cli::Command::Fix:
+			return std::nullopt;
+	}
+	return std::nullopt;
+}
+
 } // namespace
 
 ExitCode run(std::span<const std::string_view> args, std::ostream& out, std::ostream& err) {
@@ -115,13 +152,8 @@ ExitCode run(std::span<const std::string_view> args, const std::filesystem::path
 	}
 
 	const cli::CliOptions& opts = parsed.value();
-	if (opts.command == cli::Command::Help) {
-		out << cli::usageText();
-		return ExitCode::Ok;
-	}
-	if (opts.command == cli::Command::Version) {
-		out << "rightstamp " << version() << '\n';
-		return ExitCode::Ok;
+	if (const auto immediate = tryHandleImmediateCommand(opts, out, err); immediate.has_value()) {
+		return *immediate;
 	}
 
 	// Clean no-op for `rightstamp fix --` / `rightstamp check --` with zero explicit paths

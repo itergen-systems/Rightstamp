@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <optional>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -84,6 +85,43 @@ template <typename T, typename E> class Result {
 	explicit Result(std::in_place_index_t<Index> tag, Arg&& arg) : storage(tag, std::forward<Arg>(arg)) {}
 
 	std::variant<T, E> storage;
+};
+
+template <typename E> class Result<void, E> {
+  public:
+	[[nodiscard]] static Result ok() {
+		return Result{};
+	}
+
+	[[nodiscard]] static Result err(E error) {
+		return Result{std::move(error)};
+	}
+
+	[[nodiscard]] bool hasValue() const noexcept {
+		return !errorStorage.has_value();
+	}
+
+	[[nodiscard]] explicit operator bool() const noexcept {
+		return hasValue();
+	}
+
+	[[nodiscard]] const E& error() const& {
+		return *errorStorage;
+	}
+
+	[[nodiscard]] E& error() & {
+		return *errorStorage;
+	}
+
+	[[nodiscard]] E&& error() && {
+		return std::move(*errorStorage);
+	}
+
+  private:
+	Result() = default;
+	explicit Result(E error) : errorStorage(std::move(error)) {}
+
+	std::optional<E> errorStorage;
 };
 
 } // namespace rightstamp::util

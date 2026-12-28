@@ -77,6 +77,13 @@ rightstamp_add_test_suite(rightstamp_cli_tests
 		rightstamp::cli
 )
 
+rightstamp_add_test_suite(rightstamp_self_tests
+	SOURCES
+		selfManagerTest.cpp
+	LIBS
+		rightstamp::self
+)
+
 rightstamp_add_test_suite(rightstamp_engine_tests
 	SOURCES
 		pipelineTest.cpp

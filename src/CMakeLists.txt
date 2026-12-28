@@ -20,6 +20,7 @@ add_subdirectory(document)
 add_subdirectory(git)
 add_subdirectory(config)
 add_subdirectory(cli)
+add_subdirectory(self)
 add_subdirectory(engine)
 
 add_library(rightstamp_lib STATIC
@@ -32,6 +33,7 @@ target_link_libraries(rightstamp_lib
 	PUBLIC
 		rightstamp::cli
 		rightstamp::engine
+		rightstamp::self
 	PRIVATE
 		rightstamp_warnings
 )

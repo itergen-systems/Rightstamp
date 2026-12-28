@@ -25,6 +25,7 @@
 
 using rightstamp::cli::Command;
 using rightstamp::cli::parseCliArgs;
+using rightstamp::cli::selfUsageText;
 using rightstamp::cli::usageText;
 using rightstamp::cli::Verbosity;
 
@@ -111,5 +112,94 @@ TEST_CASE("parseCliArgs rejects invalid options and conflicting flags", "[cli]")
 
 		const std::array<std::string_view, 2> emptyEq{"check", "--config="};
 		REQUIRE_FALSE(parseCliArgs(emptyEq).hasValue());
+	}
+}
+
+TEST_CASE("parseCliArgs parses self update and self uninstall commands", "[cli]") {
+	SECTION("bare self and self --help return SelfHelp") {
+		const std::array<std::string_view, 1> bare{"self"};
+		const auto bareRes = parseCliArgs(bare);
+		REQUIRE(bareRes.hasValue());
+		REQUIRE(bareRes.value().command == Command::SelfHelp);
+		REQUIRE_FALSE(selfUsageText().empty());
+
+		const std::array<std::string_view, 2> helpArgs{"self", "--help"};
+		const auto helpRes = parseCliArgs(helpArgs);
+		REQUIRE(helpRes.hasValue());
+		REQUIRE(helpRes.value().command == Command::SelfHelp);
+
+		const std::array<std::string_view, 3> subHelp{"self", "update", "-h"};
+		const auto subHelpRes = parseCliArgs(subHelp);
+		REQUIRE(subHelpRes.hasValue());
+		REQUIRE(subHelpRes.value().command == Command::SelfHelp);
+	}
+
+	SECTION("self update with default, positional version, and --check") {
+		const std::array<std::string_view, 2> basic{"self", "update"};
+		const auto basicRes = parseCliArgs(basic);
+		REQUIRE(basicRes.hasValue());
+		REQUIRE(basicRes.value().command == Command::SelfUpdate);
+		REQUIRE_FALSE(basicRes.value().checkOnly);
+		REQUIRE_FALSE(basicRes.value().targetVersion.has_value());
+
+		const std::array<std::string_view, 4> pinned{"self", "update", "0.2.0", "-v"};
+		const auto pinnedRes = parseCliArgs(pinned);
+		REQUIRE(pinnedRes.hasValue());
+		REQUIRE(pinnedRes.value().command == Command::SelfUpdate);
+		REQUIRE(pinnedRes.value().targetVersion == "0.2.0");
+		REQUIRE(pinnedRes.value().verbosity == Verbosity::Verbose);
+
+		const std::array<std::string_view, 4> checkArgs{"self", "update", "--check", "-q"};
+		const auto checkRes = parseCliArgs(checkArgs);
+		REQUIRE(checkRes.hasValue());
+		REQUIRE(checkRes.value().command == Command::SelfUpdate);
+		REQUIRE(checkRes.value().checkOnly);
+		REQUIRE(checkRes.value().verbosity == Verbosity::Quiet);
+	}
+
+	SECTION("self uninstall with and without --yes") {
+		const std::array<std::string_view, 2> basic{"self", "uninstall"};
+		const auto basicRes = parseCliArgs(basic);
+		REQUIRE(basicRes.hasValue());
+		REQUIRE(basicRes.value().command == Command::SelfUninstall);
+		REQUIRE_FALSE(basicRes.value().assumeYes);
+
+		const std::array<std::string_view, 3> yesArgs{"self", "uninstall", "-y"};
+		const auto yesRes = parseCliArgs(yesArgs);
+		REQUIRE(yesRes.hasValue());
+		REQUIRE(yesRes.value().command == Command::SelfUninstall);
+		REQUIRE(yesRes.value().assumeYes);
+	}
+
+	SECTION("invalid self subcommands and flag combinations fail") {
+		const std::array<std::string_view, 2> unknownSub{"self", "doctor"};
+		REQUIRE_FALSE(parseCliArgs(unknownSub).hasValue());
+
+		const std::array<std::string_view, 4> checkWithVersion{"self", "update", "--check", "0.2.0"};
+		REQUIRE_FALSE(parseCliArgs(checkWithVersion).hasValue());
+
+		const std::array<std::string_view, 4> extraArg{"self", "update", "0.2.0", "0.3.0"};
+		REQUIRE_FALSE(parseCliArgs(extraArg).hasValue());
+
+		const std::array<std::string_view, 3> uninstallExtraArg{"self", "uninstall", "0.2.0"};
+		REQUIRE_FALSE(parseCliArgs(uninstallExtraArg).hasValue());
+
+		const std::array<std::string_view, 3> yesOnUpdate{"self", "update", "--yes"};
+		REQUIRE_FALSE(parseCliArgs(yesOnUpdate).hasValue());
+
+		const std::array<std::string_view, 3> checkOnUninstall{"self", "uninstall", "--check"};
+		REQUIRE_FALSE(parseCliArgs(checkOnUninstall).hasValue());
+
+		const std::array<std::string_view, 4> configOnSelf{"self", "update", "-c", "rightstamp.toml"};
+		REQUIRE_FALSE(parseCliArgs(configOnSelf).hasValue());
+
+		const std::array<std::string_view, 3> dryRunOnSelf{"self", "update", "--dry-run"};
+		REQUIRE_FALSE(parseCliArgs(dryRunOnSelf).hasValue());
+
+		const std::array<std::string_view, 2> checkFlagOnCheck{"check", "--check"};
+		REQUIRE_FALSE(parseCliArgs(checkFlagOnCheck).hasValue());
+
+		const std::array<std::string_view, 2> yesOnFix{"fix", "--yes"};
+		REQUIRE_FALSE(parseCliArgs(yesOnFix).hasValue());
 	}
 }

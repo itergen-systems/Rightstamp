@@ -30,6 +30,8 @@ namespace {
 struct ParseState {
 	CliOptions options;
 	bool hasCommand = false;
+	bool inSelfGroup = false;
+	bool hasSelfSubcommand = false;
 	bool sawQuiet = false;
 	bool sawVerbose = false;
 	bool stopEarly = false;
@@ -62,7 +64,7 @@ std::optional<std::string> parseConfigOption(
 std::optional<std::string> parseFlag(std::span<const std::string_view> args, std::size_t& index, ParseState& state) {
 	const std::string_view arg = args[index];
 	if (arg == "-h" || arg == "--help") {
-		state.options.command = Command::Help;
+		state.options.command = state.inSelfGroup ? Command::SelfHelp : Command::Help;
 		state.stopEarly = true;
 		return std::nullopt;
 	}
@@ -89,6 +91,14 @@ std::optional<std::string> parseFlag(std::span<const std::string_view> args, std
 		state.options.dryRun = true;
 		return std::nullopt;
 	}
+	if (arg == "--check") {
+		state.options.checkOnly = true;
+		return std::nullopt;
+	}
+	if (arg == "-y" || arg == "--yes") {
+		state.options.assumeYes = true;
+		return std::nullopt;
+	}
 	if (arg == "-c" || arg == "--config" || arg.starts_with("--config=")) {
 		return parseConfigOption(args, index, state.options);
 	}
@@ -96,6 +106,30 @@ std::optional<std::string> parseFlag(std::span<const std::string_view> args, std
 }
 
 std::optional<std::string> parsePositional(std::string_view arg, ParseState& state) {
+	if (state.inSelfGroup) {
+		if (!state.hasSelfSubcommand) {
+			if (arg == "update") {
+				state.options.command = Command::SelfUpdate;
+				state.hasSelfSubcommand = true;
+				return std::nullopt;
+			}
+			if (arg == "uninstall") {
+				state.options.command = Command::SelfUninstall;
+				state.hasSelfSubcommand = true;
+				return std::nullopt;
+			}
+			return "unknown 'self' subcommand '" + std::string{arg} + "' (expected 'update' or 'uninstall')";
+		}
+		if (state.options.command == Command::SelfUpdate) {
+			if (state.options.targetVersion.has_value()) {
+				return "unexpected argument '" + std::string{arg} + "' for 'self update'";
+			}
+			state.options.targetVersion = std::string{arg};
+			return std::nullopt;
+		}
+		return "unexpected argument '" + std::string{arg} + "' for 'self uninstall'";
+	}
+
 	if (state.hasCommand) {
 		state.options.paths.emplace_back(arg);
 		return std::nullopt;
@@ -110,7 +144,65 @@ std::optional<std::string> parsePositional(std::string_view arg, ParseState& sta
 		state.hasCommand = true;
 		return std::nullopt;
 	}
-	return "unknown command '" + std::string{arg} + "' (expected 'check' or 'fix')";
+	if (arg == "self") {
+		state.options.command = Command::SelfHelp;
+		state.hasCommand = true;
+		state.inSelfGroup = true;
+		return std::nullopt;
+	}
+	return "unknown command '" + std::string{arg} + "' (expected 'check', 'fix', or 'self')";
+}
+
+std::optional<std::string> validateSelfOptions(const CliOptions& opts) {
+	if (opts.configPath.has_value()) {
+		return "option '--config' is not valid with 'self' commands";
+	}
+	if (opts.allowShallow) {
+		return "option '--allow-shallow' is not valid with 'self' commands";
+	}
+	if (opts.dryRun) {
+		return "option '--dry-run' is not valid with 'self' commands (use '--check' with 'self update')";
+	}
+	if (opts.hasPathSeparator) {
+		return "path separator '--' is not valid with 'self' commands";
+	}
+	if (opts.checkOnly && opts.command != Command::SelfUpdate) {
+		return "option '--check' is only valid with 'self update'";
+	}
+	if (opts.checkOnly && opts.targetVersion.has_value()) {
+		return "option '--check' cannot be used together with an explicit version";
+	}
+	if (opts.assumeYes && opts.command != Command::SelfUninstall) {
+		return "option '--yes' is only valid with 'self uninstall'";
+	}
+	return std::nullopt;
+}
+
+std::optional<std::string> validateRepoOptions(const CliOptions& opts) {
+	if (opts.dryRun && opts.command != Command::Fix) {
+		return "option '--dry-run' is only valid with the 'fix' subcommand";
+	}
+	if (opts.checkOnly) {
+		return "option '--check' is only valid with 'self update'";
+	}
+	if (opts.assumeYes) {
+		return "option '--yes' is only valid with 'self uninstall'";
+	}
+	return std::nullopt;
+}
+
+std::optional<std::string> validateOptions(const ParseState& state) {
+	if (!state.hasCommand) {
+		return "missing subcommand (expected 'check', 'fix', or 'self')";
+	}
+	if (state.sawQuiet && state.sawVerbose) {
+		return "options '--quiet' and '--verbose' cannot be used together";
+	}
+
+	const CliOptions& opts = state.options;
+	const bool isSelf = opts.command == Command::SelfHelp || opts.command == Command::SelfUpdate ||
+	    opts.command == Command::SelfUninstall;
+	return isSelf ? validateSelfOptions(opts) : validateRepoOptions(opts);
 }
 
 } // namespace
@@ -141,14 +233,8 @@ util::Result<CliOptions, std::string> parseCliArgs(std::span<const std::string_v
 		}
 	}
 
-	if (!state.hasCommand) {
-		return util::Result<CliOptions, std::string>::err("missing subcommand (expected 'check' or 'fix')");
-	}
-	if (state.sawQuiet && state.sawVerbose) {
-		return util::Result<CliOptions, std::string>::err("options '--quiet' and '--verbose' cannot be used together");
-	}
-	if (state.options.dryRun && state.options.command != Command::Fix) {
-		return util::Result<CliOptions, std::string>::err("option '--dry-run' is only valid with the 'fix' subcommand");
+	if (auto validationErr = validateOptions(state); validationErr.has_value()) {
+		return util::Result<CliOptions, std::string>::err(std::move(*validationErr));
 	}
 
 	return util::Result<CliOptions, std::string>::ok(std::move(state.options));
@@ -160,6 +246,7 @@ std::string usageText() {
 	       "Commands:\n"
 	       "  check              Verify copyright headers without modifying files\n"
 	       "  fix                Insert or update copyright headers in place\n"
+	       "  self               Manage a standalone Rightstamp installation\n"
 	       "\n"
 	       "Options:\n"
 	       "  -c, --config <path>  Path to rightstamp.toml config file\n"
@@ -174,6 +261,22 @@ std::string usageText() {
 	       "  0  All files compliant (or updated in fix mode)\n"
 	       "  1  One or more files need header updates (check / fix --dry-run)\n"
 	       "  2  Configuration, CLI, git, template, or I/O error\n";
+}
+
+std::string selfUsageText() {
+	return "Usage: rightstamp self <subcommand> [options]\n"
+	       "\n"
+	       "Subcommands:\n"
+	       "  update [version]   Update a standalone installation to the latest stable\n"
+	       "                     release (or a specific X.Y.Z version)\n"
+	       "  uninstall          Remove a standalone Rightstamp installation\n"
+	       "\n"
+	       "Options:\n"
+	       "      --check        Check for a newer stable release without updating (update only)\n"
+	       "  -y, --yes          Skip confirmation prompts (uninstall only)\n"
+	       "  -q, --quiet        Suppress normal output (errors still print to stderr)\n"
+	       "  -v, --verbose      Show detailed diagnostic output\n"
+	       "  -h, --help         Show this help message\n";
 }
 
 } // namespace rightstamp::cli
