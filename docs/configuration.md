@@ -168,7 +168,7 @@ Files with no configured or built-in style (e.g. `.json`, `.lock`, `.txt`) are s
 ### Preambles & Preservation
 - Preserves UTF-8 BOM (`\xEF\xBB\xBF`) and the file's line ending (`\n` vs `\r\n`).
 - Skips binary files (NUL byte in first 8 KiB), empty/whitespace-only files, and symlinks.
-- Inserts headers cleanly after single or stacked preambles: `#!` shebang, `<?php`, `<?xml ... ?>`, `<!DOCTYPE ...>`, Python PEP 263 `# coding:` comments, and Go `//go:build` / `// +build` tags.
+- Inserts headers cleanly after single or stacked preambles: `#!` shebang, `<?php`, `<?xml ... ?>`, `<!DOCTYPE ...>`, Python PEP 263 `# coding:` comments, Go `//go:build` / `// +build` tags, and leading BuildKit Docker parser directives (`# syntax=`, `# escape=`, `# check=`) in Dockerfiles (`Dockerfile`, `Containerfile`, `*.dockerfile`, `*.containerfile`, `Dockerfile.*`, `Containerfile.*`).
 
 ### Leading Comment Classification
 1. **Exact match** in primary style with canonical spacing -> unchanged (idempotent).

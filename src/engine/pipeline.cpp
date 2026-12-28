@@ -19,6 +19,7 @@
 
 #include "config/scopeResolver.hpp"
 #include "document/documentProcessor.hpp"
+#include "document/preamble.hpp"
 #include "engine/atomicFileWriter.hpp"
 #include "git/yearResolver.hpp"
 #include "style/styleRegistry.hpp"
@@ -250,7 +251,8 @@ util::Result<document::DocumentResult, std::string> evaluateDocumentPass(const F
     const std::string& relPath, const std::string& fileContent, const style::ResolvedStyle& resolvedStyle,
     const config::LicenseRule& license, const templating::Template& compiledTemplate,
     const util::PropertyMap& mergedProps, const git::FileHistory& history, const std::vector<std::string>& authors,
-    const std::optional<std::string>& originalComment, git::YearMode yearMode) {
+    const std::optional<std::string>& originalComment, document::PreambleOptions preambleOptions,
+    git::YearMode yearMode) {
 	const git::YearRange years = git::resolveYears(history, ctx.currentYear, yearMode);
 
 	templating::BuiltinVars builtins;
@@ -288,7 +290,8 @@ util::Result<document::DocumentResult, std::string> evaluateDocumentPass(const F
 	    document::processDocument(document::ProcessRequest{.content = fileContent,
 	        .resolvedStyle = resolvedStyle,
 	        .renderedHeader = rendered.value(),
-	        .replaces = license.replaces}));
+	        .replaces = license.replaces,
+	        .preambleOptions = preambleOptions}));
 }
 
 FileStatus mapNonUpdatedStatus(document::DocumentStatus status) noexcept {
@@ -356,11 +359,12 @@ void processSingleFile(const FileExecutionContext& ctx, const std::string& relPa
 	const util::PropertyMap mergedProps = ctx.scopeResolver->effectiveProps(license);
 	const git::FileHistory& history = historyRes.value();
 	const std::vector<std::string> authors = git::resolveAuthors(history, *ctx.currentUser);
+	const document::PreambleOptions preambleOptions{.dockerDirectives = document::isDockerfilePath(relPath)};
 	const std::optional<std::string> originalComment =
-	    document::extractOriginalComment(contentRes.value(), resolvedStyle->accept);
+	    document::extractOriginalComment(contentRes.value(), resolvedStyle->accept, preambleOptions);
 
 	auto docRes = evaluateDocumentPass(ctx, relPath, contentRes.value(), *resolvedStyle, license, compiledTemplate,
-	    mergedProps, history, authors, originalComment, git::YearMode::CheckOrClean);
+	    mergedProps, history, authors, originalComment, preambleOptions, git::YearMode::CheckOrClean);
 	if (!docRes) {
 		recordReport(summary, relPath, FileStatus::Error, docRes.error());
 		return;
@@ -378,8 +382,9 @@ void processSingleFile(const FileExecutionContext& ctx, const std::string& relPa
 
 	std::string finalContent = std::move(docRes.value().content);
 	if (!history.hasLocalChanges && history.firstCommitYear.has_value()) {
-		auto writePass = evaluateDocumentPass(ctx, relPath, contentRes.value(), *resolvedStyle, license,
-		    compiledTemplate, mergedProps, history, authors, originalComment, git::YearMode::ForceCurrentOnWrite);
+		auto writePass =
+		    evaluateDocumentPass(ctx, relPath, contentRes.value(), *resolvedStyle, license, compiledTemplate,
+		        mergedProps, history, authors, originalComment, preambleOptions, git::YearMode::ForceCurrentOnWrite);
 		if (!writePass) {
 			recordReport(summary, relPath, FileStatus::Error, writePass.error());
 			return;

@@ -14,7 +14,7 @@ Rightstamp is a lightweight, IDE-agnostic CLI tool for managing copyright header
 - **One config per repository:** Define licence scopes, custom properties, and comment styles in `rightstamp.toml` (or `.rightstamp.toml`), including multiple licence scopes side by side.
 - **Git-backed years:** Exposes `startYear`, `endYear`, `firstCommitYear`, `lastCommitYear`, `currentYear`, and `originalComment` (tracing history through both committed and staged `git mv` renames with zero one-commit lag and CI stability across calendar years) so templates compose the exact year format you want.
 - **Rich templating:** Dynamic `camelCase` built-in variables, `[props]` custom properties, local assignments (`set`), conditionals (`if`/`elif`/`else`), loops (`for`), fallbacks (`default`, `??`), pipe filters (`toInt`, `min`, `max`, etc.), and RE2 regex operations.
-- **Smart header detection:** Replaces outdated headers and JetBrains legacy notices across accepted comment styles without duplicating, preserves third-party licences and ordinary docblocks, and respects file preambles (`#!`, `<?php`, `<?xml`, `<!DOCTYPE`, Python coding comments, Go build tags).
+- **Smart header detection:** Replaces outdated headers and JetBrains legacy notices across accepted comment styles without duplicating, preserves third-party licences and ordinary docblocks, and respects file preambles (`#!`, `<?php`, `<?xml`, `<!DOCTYPE`, Python coding comments, Go build tags, Docker parser directives).
 - **Plain git hooks and CI:** Works directly from `.githooks/pre-commit` with no hook framework required, plus read-only CI verification with shallow-clone detection and script-friendly exit codes.
 
 ## Installation

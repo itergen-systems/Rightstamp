@@ -381,3 +381,83 @@ Copyright (c) {{ startYear }} ACME Ltd.
 
 	REQUIRE(runArgs(fullScan, out, err) == rightstamp::ExitCode::Ok);
 }
+
+TEST_CASE("CLI preserves Docker parser directives above copyright headers", "[app][e2e]") {
+	const TempGitRepo repo{"docker_directives"};
+
+	repo.writeFile("rightstamp.toml", R"toml(
+excludes = ["rightstamp.toml"]
+
+[[license]]
+name = "proprietary"
+includes = ["**/*"]
+text = """
+{% set headerYear = originalComment | regexExtract("Copyright \\(c\\) (\\d{4})", 1) | toInt %}
+{% set creationYear = headerYear ?? startYear %}
+Copyright (c) {{ creationYear }}{% if endYear > creationYear %}-{{ endYear }}{% endif %} Example Ltd.
+"""
+)toml");
+
+	repo.writeFile("Dockerfile", "# syntax=docker/dockerfile:1\nFROM alpine\n");
+	repo.writeFile("docker/app.dockerfile",
+	    "# syntax=docker/dockerfile:1\n"
+	    "# escape=`\n"
+	    "\n"
+	    "# Copyright (c) 2021-2023 Example Ltd.\n"
+	    "\n"
+	    "FROM alpine\n");
+	repo.runGitOk({"add", "."});
+	repo.commitAt("init", "2024-05-01T12:00:00+00:00");
+
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 1> args{"check"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::ChangesNeeded);
+		REQUIRE(out.str().find("needs update: Dockerfile") != std::string::npos);
+		REQUIRE(out.str().find("needs update: docker/app.dockerfile") != std::string::npos);
+		REQUIRE(err.str().empty());
+	}
+
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 1> args{"fix"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(err.str().empty());
+	}
+
+	REQUIRE(repo.readFile("Dockerfile") ==
+	    "# syntax=docker/dockerfile:1\n"
+	    "\n"
+	    "# Copyright (c) 2024-2026 Example Ltd.\n"
+	    "\n"
+	    "FROM alpine\n");
+
+	// Preserved pre-git 2021 year via originalComment after skipping stacked directives!
+	REQUIRE(repo.readFile("docker/app.dockerfile") ==
+	    "# syntax=docker/dockerfile:1\n"
+	    "# escape=`\n"
+	    "\n"
+	    "# Copyright (c) 2021-2026 Example Ltd.\n"
+	    "\n"
+	    "FROM alpine\n");
+
+	// Running fix a second time changes nothing, and check exits 0
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 1> fixArgs{"fix"};
+		REQUIRE(rightstamp::run(fixArgs, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(out.str().empty());
+		REQUIRE(err.str().empty());
+	}
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 1> checkArgs{"check"};
+		REQUIRE(rightstamp::run(checkArgs, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(out.str().empty());
+		REQUIRE(err.str().empty());
+	}
+}
