@@ -14,6 +14,7 @@ from typing import Any
 EXPECTED_ROOT_KEYS = {
     "min_version",
     "preamble_blank_lines",
+    "header_blank_lines",
     "excludes",
     "git",
     "props",

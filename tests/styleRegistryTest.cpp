@@ -246,6 +246,65 @@ TEST_CASE("StyleRegistry resolves built-in defaults, user overrides, and unsuppo
 	}
 }
 
+TEST_CASE("StyleRegistry inherits and overrides headerBlankLines independently of preambleBlankLines", "[style]") {
+	SECTION("withDefaults defaults headerBlankLines to 1") {
+		const auto registry = StyleRegistry::withDefaults();
+		const auto php = registry.resolveForPath("src/Foo.php");
+		REQUIRE(php.has_value());
+		REQUIRE(php->preambleBlankLines == 1);
+		REQUIRE(php->headerBlankLines == 1);
+	}
+
+	SECTION("defaultHeaderBlankLines is inherited and independently overridable per rule") {
+		auto registry = StyleRegistry::withDefaults(0, 2);
+		const std::vector<std::string> goExts{"go"};
+		registry.addRule(goExts, {}, "slashstar", {"slashstar", "doubleslash"}, 1, std::nullopt);
+		const std::vector<std::string> tsExts{"ts"};
+		registry.addRule(tsExts, {}, "slashstar", {}, std::nullopt, 1);
+		const std::vector<std::string> phpExts{"php"};
+		const std::vector<std::string> consoleFiles{"console"};
+		registry.addRule(phpExts, consoleFiles, "slashstar", {}, 0, 2);
+
+		const auto py = registry.resolveForPath("scripts/main.py");
+		REQUIRE(py.has_value());
+		REQUIRE(py->preambleBlankLines == 0);
+		REQUIRE(py->headerBlankLines == 2);
+
+		const auto goFile = registry.resolveForPath("cmd/main.go");
+		REQUIRE(goFile.has_value());
+		REQUIRE(goFile->preambleBlankLines == 1);
+		REQUIRE(goFile->headerBlankLines == 2);
+
+		const auto tsFile = registry.resolveForPath("src/app.ts");
+		REQUIRE(tsFile.has_value());
+		REQUIRE(tsFile->preambleBlankLines == 0);
+		REQUIRE(tsFile->headerBlankLines == 1);
+
+		const auto phpFile = registry.resolveForPath("src/Foo.php");
+		REQUIRE(phpFile.has_value());
+		REQUIRE(phpFile->preambleBlankLines == 0);
+		REQUIRE(phpFile->headerBlankLines == 2);
+
+		const auto consoleFile = registry.resolveForPath("bin/console");
+		REQUIRE(consoleFile.has_value());
+		REQUIRE(consoleFile->preambleBlankLines == 0);
+		REQUIRE(consoleFile->headerBlankLines == 2);
+	}
+
+	SECTION("per-rule override to 2 leaves other built-in languages at default 1") {
+		auto registry = StyleRegistry::withDefaults(0, 1);
+		const std::vector<std::string> phpExts{"php"};
+		const std::vector<std::string> consoleFiles{"console"};
+		registry.addRule(phpExts, consoleFiles, "slashstar", {}, std::nullopt, 2);
+
+		REQUIRE(registry.resolveForPath("src/Foo.php")->headerBlankLines == 2);
+		REQUIRE(registry.resolveForPath("bin/console")->headerBlankLines == 2);
+		REQUIRE(registry.resolveForPath("src/app.ts")->headerBlankLines == 1);
+		REQUIRE(registry.resolveForPath("scripts/main.py")->headerBlankLines == 1);
+		REQUIRE(registry.resolveForPath("phpunit.xml")->headerBlankLines == 1);
+	}
+}
+
 TEST_CASE("CommentStyle rejects header text that would end the comment early", "[style][security]") {
 	const CommentStyle slashstar{.name = "slashstar", .open = "/*", .line = " * ", .close = " */"};
 	const CommentStyle html{.name = "html", .open = "<!--", .line = "  ", .close = "-->"};

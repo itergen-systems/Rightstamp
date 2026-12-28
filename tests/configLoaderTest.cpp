@@ -517,3 +517,162 @@ text = "Copyright (c) {{ startYear }} Example Ltd."
 		REQUIRE(res.error()[0].message.find(">= 0.1.6") != std::string::npos);
 	}
 }
+
+TEST_CASE("loadConfigFromString parses and validates header_blank_lines", "[config][loader]") {
+	SECTION("defaults to 1 when header_blank_lines is omitted") {
+		constexpr std::string_view minimal = R"toml(
+[[license]]
+name = "main"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }} Example Ltd."
+)toml";
+		const auto res = rightstamp::config::loadConfigFromString(minimal);
+		REQUIRE(res.hasValue());
+		REQUIRE(res.value().headerBlankLines == 1);
+
+		const auto registry = rightstamp::config::buildStyleRegistry(res.value());
+		const auto php = registry.resolveForPath("src/Foo.php");
+		REQUIRE(php.has_value());
+		REQUIRE(php->headerBlankLines == 1);
+		const auto py = registry.resolveForPath("main.py");
+		REQUIRE(py.has_value());
+		REQUIRE(py->headerBlankLines == 1);
+	}
+
+	SECTION("parses top-level header_blank_lines and per-style overrides") {
+		constexpr std::string_view rootTwoToml = R"toml(
+header_blank_lines = 2
+
+[[license]]
+name = "main"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }} Example Ltd."
+
+[[style]]
+extensions = ["ts"]
+style = "slashstar"
+header_blank_lines = 1
+
+[[style]]
+extensions = ["php"]
+filenames = ["console"]
+style = "slashstar"
+preamble_blank_lines = 0
+)toml";
+		const auto rootTwoRes = rightstamp::config::loadConfigFromString(rootTwoToml);
+		REQUIRE(rootTwoRes.hasValue());
+		REQUIRE(rootTwoRes.value().headerBlankLines == 2);
+		REQUIRE(rootTwoRes.value().styles[0].headerBlankLines == 1);
+		REQUIRE_FALSE(rootTwoRes.value().styles[1].headerBlankLines.has_value());
+
+		const auto rootTwoRegistry = rightstamp::config::buildStyleRegistry(rootTwoRes.value());
+		REQUIRE(rootTwoRegistry.resolveForPath("main.py")->headerBlankLines == 2);
+		REQUIRE(rootTwoRegistry.resolveForPath("src/app.ts")->headerBlankLines == 1);
+		REQUIRE(rootTwoRegistry.resolveForPath("src/Foo.php")->headerBlankLines == 2);
+		REQUIRE(rootTwoRegistry.resolveForPath("bin/console")->headerBlankLines == 2);
+
+		constexpr std::string_view styleTwoToml = R"toml(
+preamble_blank_lines = 0
+
+[[license]]
+name = "main"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }} Example Ltd."
+
+[[style]]
+extensions = ["php"]
+filenames = ["console"]
+style = "slashstar"
+header_blank_lines = 2
+)toml";
+		const auto styleTwoRes = rightstamp::config::loadConfigFromString(styleTwoToml);
+		REQUIRE(styleTwoRes.hasValue());
+		REQUIRE(styleTwoRes.value().headerBlankLines == 1);
+		REQUIRE(styleTwoRes.value().styles[0].headerBlankLines == 2);
+
+		const auto styleTwoRegistry = rightstamp::config::buildStyleRegistry(styleTwoRes.value());
+		REQUIRE(styleTwoRegistry.resolveForPath("src/Foo.php")->headerBlankLines == 2);
+		REQUIRE(styleTwoRegistry.resolveForPath("bin/console")->headerBlankLines == 2);
+		REQUIRE(styleTwoRegistry.resolveForPath("src/app.ts")->headerBlankLines == 1);
+		REQUIRE(styleTwoRegistry.resolveForPath("scripts/main.py")->headerBlankLines == 1);
+	}
+
+	SECTION("rejects out-of-range and non-integer header_blank_lines at root and in [[style]]") {
+		constexpr std::string_view badRootZero = R"toml(
+header_blank_lines = 0
+
+[[license]]
+name = "main"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }} Example Ltd."
+
+[[style]]
+extensions = ["php"]
+style = "slashstar"
+header_blank_lines = -1
+
+[[style]]
+extensions = ["ts"]
+style = "slashstar"
+header_blank_lines = 3
+
+[[style]]
+extensions = ["py"]
+style = "hash"
+header_blank_lines = "2"
+
+[[style]]
+extensions = ["sql"]
+style = "sql"
+header_blank_lines = true
+)toml";
+		const auto res = rightstamp::config::loadConfigFromString(badRootZero);
+		REQUIRE_FALSE(res.hasValue());
+		const auto& diags = res.error();
+
+		const auto hasDiagWithMessage = [&](std::string_view section, std::string_view key, std::string_view message) {
+			return std::any_of(diags.begin(), diags.end(), [&](const rightstamp::config::Diagnostic& d) {
+				return d.section == section && d.key == key && d.message == message;
+			});
+		};
+
+		REQUIRE(hasDiagWithMessage("root", "header_blank_lines", "expected 1 or 2"));
+		REQUIRE(hasDiagWithMessage("style[0]", "header_blank_lines", "expected 1 or 2"));
+		REQUIRE(hasDiagWithMessage("style[1]", "header_blank_lines", "expected 1 or 2"));
+		REQUIRE(hasDiagWithMessage("style[2]", "header_blank_lines", "expected an integer (1 or 2)"));
+		REQUIRE(hasDiagWithMessage("style[3]", "header_blank_lines", "expected an integer (1 or 2)"));
+
+		constexpr std::string_view badRootType = R"toml(
+header_blank_lines = "2"
+
+[[license]]
+name = "main"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }} Example Ltd."
+)toml";
+		const auto typeRes = rightstamp::config::loadConfigFromString(badRootType);
+		REQUIRE_FALSE(typeRes.hasValue());
+		REQUIRE(typeRes.error().size() == 1);
+		REQUIRE(typeRes.error()[0].section == "root");
+		REQUIRE(typeRes.error()[0].key == "header_blank_lines");
+		REQUIRE(typeRes.error()[0].message == "expected an integer (1 or 2)");
+	}
+
+	SECTION("older binary short-circuits on min_version before rejecting header_blank_lines") {
+		constexpr std::string_view tomlText = R"toml(
+min_version = "0.2.1"
+header_blank_lines = 2
+
+[[license]]
+name = "main"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }} Example Ltd."
+)toml";
+		const auto res = rightstamp::config::loadConfigFromString(tomlText, std::nullopt, "0.2.0");
+		REQUIRE_FALSE(res.hasValue());
+		REQUIRE(res.error().size() == 1);
+		REQUIRE(res.error()[0].section == "root");
+		REQUIRE(res.error()[0].key == "min_version");
+		REQUIRE(res.error()[0].message.find(">= 0.2.1") != std::string::npos);
+	}
+}

@@ -65,6 +65,7 @@ struct StyleRule {
 	std::string style;
 	std::vector<std::string> accept;
 	std::optional<std::size_t> preambleBlankLines = std::nullopt;
+	std::optional<std::size_t> headerBlankLines = std::nullopt;
 };
 
 struct LicenseRule {
@@ -82,6 +83,7 @@ struct Config {
 	std::filesystem::path baseDir;
 	std::optional<std::string> minVersion;
 	std::size_t preambleBlankLines = 1;
+	std::size_t headerBlankLines = 1;
 	GitConfig git;
 	PropertyMap props;
 	std::vector<PathMatcher> excludes;

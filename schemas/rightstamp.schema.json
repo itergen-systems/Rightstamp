@@ -24,6 +24,13 @@
       "default": 1,
       "description": "Number of blank lines between a file preamble (e.g. '<?php', '<?xml ...?>', '#!', Docker parser directives) and the copyright header (0 or 1)."
     },
+    "header_blank_lines": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2,
+      "default": 1,
+      "description": "Number of blank lines between the copyright header and the first line of the body (1 or 2)."
+    },
     "excludes": {
       "type": "array",
       "description": "Global exclusion patterns (globs or 'regex:' RE2 patterns) evaluated before all [[license]] rules.",
@@ -351,6 +358,12 @@
           "minimum": 0,
           "maximum": 1,
           "description": "Override top-level 'preamble_blank_lines' for files matched by this [[style]] rule (0 or 1)."
+        },
+        "header_blank_lines": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2,
+          "description": "Override top-level 'header_blank_lines' for files matched by this [[style]] rule (1 or 2)."
         }
       },
       "anyOf": [

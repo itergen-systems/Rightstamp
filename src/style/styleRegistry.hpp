@@ -34,6 +34,7 @@ struct ResolvedStyle {
 	CommentStyle primary;
 	std::vector<CommentStyle> accept;
 	std::size_t preambleBlankLines = 1;
+	std::size_t headerBlankLines = 1;
 };
 
 [[nodiscard]] const std::vector<CommentStyle>& builtinCommentStyles();
@@ -42,7 +43,8 @@ struct ResolvedStyle {
 class StyleRegistry {
   public:
 	/// Creates a registry populated with all built-in comment styles and default language mappings.
-	[[nodiscard]] static StyleRegistry withDefaults(std::size_t defaultPreambleBlankLines = 1);
+	[[nodiscard]] static StyleRegistry withDefaults(
+	    std::size_t defaultPreambleBlankLines = 1, std::size_t defaultHeaderBlankLines = 1);
 
 	/// Registers or overrides a named comment style definition.
 	void registerCustomStyle(CommentStyle style);
@@ -51,7 +53,8 @@ class StyleRegistry {
 	/// If acceptStyles is empty, defaults to {primaryStyle}. primaryStyle is always accepted.
 	void addRule(std::span<const std::string> extensions, std::span<const std::string> filenames,
 	    std::string primaryStyle, std::vector<std::string> acceptStyles = {},
-	    std::optional<std::size_t> preambleBlankLines = std::nullopt);
+	    std::optional<std::size_t> preambleBlankLines = std::nullopt,
+	    std::optional<std::size_t> headerBlankLines = std::nullopt);
 
 	[[nodiscard]] std::optional<CommentStyle> findStyleDefinition(std::string_view name) const;
 
@@ -64,11 +67,13 @@ class StyleRegistry {
 		std::string primaryName;
 		std::vector<std::string> acceptNames;
 		std::optional<std::size_t> preambleBlankLines = std::nullopt;
+		std::optional<std::size_t> headerBlankLines = std::nullopt;
 	};
 
 	[[nodiscard]] std::optional<ResolvedStyle> buildResolvedStyle(const MappingEntry& entry) const;
 
 	std::size_t defaultPreambleBlankLines = 1;
+	std::size_t defaultHeaderBlankLines = 1;
 	std::map<std::string, CommentStyle, std::less<>> definitions;
 	std::map<std::string, MappingEntry, std::less<>> userFilenames;
 	std::map<std::string, MappingEntry, std::less<>> userExtensions;
