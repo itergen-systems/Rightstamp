@@ -229,19 +229,30 @@ void parseGitSection(const toml::table& table, GitConfig& git, std::vector<Diagn
 	}
 }
 
-std::optional<std::size_t> parsePreambleBlankLines(
-    const toml::node& node, const std::string& section, std::vector<Diagnostic>& diagnostics) {
+std::optional<std::size_t> parseBlankLinesOption(const toml::node& node, const std::string& section,
+    std::string_view key, std::int64_t minValue, std::int64_t maxValue, std::vector<Diagnostic>& diagnostics) {
+	const std::string range = std::to_string(minValue) + " or " + std::to_string(maxValue);
 	const auto* intVal = node.as_integer();
 	if (intVal == nullptr) {
-		addDiagnostic(diagnostics, section, "preamble_blank_lines", nodeLine(node), "expected an integer (0 or 1)");
+		addDiagnostic(diagnostics, section, std::string{key}, nodeLine(node), "expected an integer (" + range + ")");
 		return std::nullopt;
 	}
 	const std::int64_t value = intVal->get();
-	if (value < 0 || value > 1) {
-		addDiagnostic(diagnostics, section, "preamble_blank_lines", nodeLine(node), "expected 0 or 1");
+	if (value < minValue || value > maxValue) {
+		addDiagnostic(diagnostics, section, std::string{key}, nodeLine(node), "expected " + range);
 		return std::nullopt;
 	}
 	return static_cast<std::size_t>(value);
+}
+
+std::optional<std::size_t> parsePreambleBlankLines(
+    const toml::node& node, const std::string& section, std::vector<Diagnostic>& diagnostics) {
+	return parseBlankLinesOption(node, section, "preamble_blank_lines", 0, 1, diagnostics);
+}
+
+std::optional<std::size_t> parseHeaderBlankLines(
+    const toml::node& node, const std::string& section, std::vector<Diagnostic>& diagnostics) {
+	return parseBlankLinesOption(node, section, "header_blank_lines", 1, 2, diagnostics);
 }
 
 bool hasNonHorizontalSpace(std::string_view text) {
@@ -612,6 +623,8 @@ void parseStyleEntry(
 			parseStyleAccept(node, section, rule.accept, diagnostics);
 		} else if (key == "preamble_blank_lines") {
 			rule.preambleBlankLines = parsePreambleBlankLines(node, section, diagnostics);
+		} else if (key == "header_blank_lines") {
+			rule.headerBlankLines = parseHeaderBlankLines(node, section, diagnostics);
 		} else {
 			addDiagnostic(diagnostics, section, std::string{key}, nodeLine(node), "unknown key in [[style]]");
 		}
@@ -677,6 +690,12 @@ void parseTopLevelEntry(std::string_view key, const toml::node& node,
 	if (key == "preamble_blank_lines") {
 		if (const auto parsed = parsePreambleBlankLines(node, "root", diagnostics); parsed.has_value()) {
 			config.preambleBlankLines = *parsed;
+		}
+		return;
+	}
+	if (key == "header_blank_lines") {
+		if (const auto parsed = parseHeaderBlankLines(node, "root", diagnostics); parsed.has_value()) {
+			config.headerBlankLines = *parsed;
 		}
 		return;
 	}

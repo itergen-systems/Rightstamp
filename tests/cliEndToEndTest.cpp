@@ -723,3 +723,174 @@ accept = ["hash_framed", "hash"]
 		REQUIRE(err.str().empty());
 	}
 }
+
+TEST_CASE(
+    "CLI handles per-style header_blank_lines alongside preamble_blank_lines and padded line styles", "[app][e2e]") {
+	const TempGitRepo repo{"header_blank_lines"};
+	repo.writeFile("rightstamp.toml", R"toml(
+preamble_blank_lines = 0
+excludes = ["rightstamp.toml"]
+
+[props]
+owner = "Example Ltd."
+project = "Example Project"
+
+[comment_styles.hash_closed]
+line = "# "
+pad_bottom = true
+
+[[license]]
+name = "proprietary"
+includes = ["**/*"]
+text = """
+{% set headerYear = originalComment | regexExtract("Copyright \\(c\\) (\\d{4})", 1) | toInt %}
+{% set creationYear = headerYear ?? startYear %}
+=== {{ props.project }} ({{ filename }}) ===
+
+Copyright (c) {{ creationYear }}{% if endYear > creationYear %}-{{ endYear }}{% endif %} {{ props.owner }}
+"""
+
+[[style]]
+extensions = ["php"]
+filenames = ["console"]
+style = "slashstar"
+accept = ["slashstar", "javadoc", "doubleslash"]
+header_blank_lines = 2
+
+[[style]]
+extensions = ["py"]
+style = "hash_closed"
+accept = ["hash_closed", "hash"]
+)toml");
+
+	const std::string targetPhp = "<?php\n"
+	                              "/*\n"
+	                              " * === Example Project (Foo.php) ===\n"
+	                              " *\n"
+	                              " * Copyright (c) 2024-2026 Example Ltd.\n"
+	                              " */\n"
+	                              "\n"
+	                              "\n"
+	                              "namespace App;\n";
+
+	const std::string targetConsole = "#!/usr/bin/env php\n"
+	                                  "<?php\n"
+	                                  "/*\n"
+	                                  " * === Example Project (console) ===\n"
+	                                  " *\n"
+	                                  " * Copyright (c) 2026 Example Ltd.\n"
+	                                  " */\n"
+	                                  "\n"
+	                                  "\n"
+	                                  "require 'vendor/autoload.php';\n";
+
+	const std::string targetTs = "/*\n"
+	                             " * === Example Project (app.ts) ===\n"
+	                             " *\n"
+	                             " * Copyright (c) 2026 Example Ltd.\n"
+	                             " */\n"
+	                             "\n"
+	                             "export const ok = true;\n";
+
+	const std::string targetPy = "# === Example Project (main.py) ===\n"
+	                             "#\n"
+	                             "# Copyright (c) 2026 Example Ltd.\n"
+	                             "#\n"
+	                             "\n"
+	                             "import os\n";
+
+	repo.writeFile("src/Foo.php", targetPhp);
+	repo.writeFile("bin/console", targetConsole);
+	repo.writeFile("src/app.ts", targetTs);
+	repo.writeFile("scripts/main.py", targetPy);
+	repo.runGitOk({"add", "."});
+	repo.commitAt("initial layouts", "2026-03-01T12:00:00+00:00");
+
+	// 1. All four matching files report `unchanged` and check exits 0.
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 2> args{"check", "--verbose"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(out.str().find("unchanged: src/Foo.php") != std::string::npos);
+		REQUIRE(out.str().find("unchanged: bin/console") != std::string::npos);
+		REQUIRE(out.str().find("unchanged: src/app.ts") != std::string::npos);
+		REQUIRE(out.str().find("unchanged: scripts/main.py") != std::string::npos);
+		REQUIRE(err.str().empty());
+	}
+
+	// 2. Introduce post-header blank-line deviations and a missing header on `console`.
+	repo.writeFile("src/Foo.php",
+	    "<?php\n"
+	    "/*\n"
+	    " * === Example Project (Foo.php) ===\n"
+	    " *\n"
+	    " * Copyright (c) 2024-2026 Example Ltd.\n"
+	    " */\n"
+	    "\n"
+	    "namespace App;\n");
+	repo.writeFile("bin/console",
+	    "#!/usr/bin/env php\n"
+	    "<?php\n"
+	    "require 'vendor/autoload.php';\n");
+	repo.writeFile("src/app.ts",
+	    "/*\n"
+	    " * === Example Project (app.ts) ===\n"
+	    " *\n"
+	    " * Copyright (c) 2026 Example Ltd.\n"
+	    " */\n"
+	    "\n"
+	    "\n"
+	    "export const ok = true;\n");
+	repo.writeFile("scripts/main.py",
+	    "# === Example Project (main.py) ===\n"
+	    "#\n"
+	    "# Copyright (c) 2026 Example Ltd.\n"
+	    "#\n"
+	    "\n"
+	    "\n"
+	    "import os\n");
+
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 1> args{"check"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::ChangesNeeded);
+		REQUIRE(out.str().find("needs update: src/Foo.php") != std::string::npos);
+		REQUIRE(out.str().find("needs update: bin/console") != std::string::npos);
+		REQUIRE(out.str().find("needs update: src/app.ts") != std::string::npos);
+		REQUIRE(out.str().find("needs update: scripts/main.py") != std::string::npos);
+		REQUIRE(err.str().empty());
+	}
+
+	// 3. `fix` normalises all four files back to the exact byte-for-byte targets.
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 1> args{"fix"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(err.str().empty());
+	}
+	REQUIRE(repo.readFile("src/Foo.php") == targetPhp);
+	REQUIRE(repo.readFile("bin/console") == targetConsole);
+	REQUIRE(repo.readFile("src/app.ts") == targetTs);
+	REQUIRE(repo.readFile("scripts/main.py") == targetPy);
+
+	// 4. `check` exits 0 and a second `fix` changes nothing.
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 1> checkArgs{"check"};
+		REQUIRE(rightstamp::run(checkArgs, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(out.str().empty());
+		REQUIRE(err.str().empty());
+	}
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 1> fixArgs{"fix"};
+		REQUIRE(rightstamp::run(fixArgs, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(out.str().empty());
+		REQUIRE(err.str().empty());
+	}
+}

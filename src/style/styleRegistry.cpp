@@ -79,9 +79,10 @@ bool isBuiltinCommentStyle(std::string_view name) {
 	return std::ranges::any_of(styles, [name](const CommentStyle& style) { return style.name == name; });
 }
 
-StyleRegistry StyleRegistry::withDefaults(std::size_t defaultPreambleBlankLines) {
+StyleRegistry StyleRegistry::withDefaults(std::size_t defaultPreambleBlankLines, std::size_t defaultHeaderBlankLines) {
 	StyleRegistry registry;
 	registry.defaultPreambleBlankLines = defaultPreambleBlankLines;
+	registry.defaultHeaderBlankLines = defaultHeaderBlankLines;
 
 	for (const CommentStyle& builtin : builtinCommentStyles()) {
 		registry.definitions.insert_or_assign(builtin.name, builtin);
@@ -138,7 +139,8 @@ void StyleRegistry::registerCustomStyle(CommentStyle style) {
 }
 
 void StyleRegistry::addRule(std::span<const std::string> extensions, std::span<const std::string> filenames,
-    std::string primaryStyle, std::vector<std::string> acceptStyles, std::optional<std::size_t> preambleBlankLines) {
+    std::string primaryStyle, std::vector<std::string> acceptStyles, std::optional<std::size_t> preambleBlankLines,
+    std::optional<std::size_t> headerBlankLines) {
 	if (acceptStyles.empty()) {
 		acceptStyles.push_back(primaryStyle);
 	} else if (std::ranges::find(acceptStyles, primaryStyle) == acceptStyles.end()) {
@@ -147,7 +149,8 @@ void StyleRegistry::addRule(std::span<const std::string> extensions, std::span<c
 
 	const MappingEntry entry{.primaryName = std::move(primaryStyle),
 	    .acceptNames = std::move(acceptStyles),
-	    .preambleBlankLines = preambleBlankLines};
+	    .preambleBlankLines = preambleBlankLines,
+	    .headerBlankLines = headerBlankLines};
 	for (const std::string& filename : filenames) {
 		userFilenames.try_emplace(filename, entry);
 	}
@@ -173,6 +176,7 @@ std::optional<ResolvedStyle> StyleRegistry::buildResolvedStyle(const MappingEntr
 	ResolvedStyle resolved;
 	resolved.primary = std::move(*primary);
 	resolved.preambleBlankLines = entry.preambleBlankLines.value_or(defaultPreambleBlankLines);
+	resolved.headerBlankLines = entry.headerBlankLines.value_or(defaultHeaderBlankLines);
 
 	for (const std::string& name : entry.acceptNames) {
 		if (auto def = findStyleDefinition(name); def.has_value()) {

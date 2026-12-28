@@ -573,3 +573,265 @@ TEST_CASE("processDocument handles configurable preambleBlankLines and framed li
 		    DocumentStatus::Unchanged);
 	}
 }
+
+TEST_CASE("processDocument handles configurable headerBlankLines across all paths", "[document][processor]") {
+	constexpr std::string_view header = "=== Example Project (Foo.php) ===\n\nCopyright (c) 2024-2026 Example Ltd.";
+
+	SECTION("exact match and gap-only normalisation work for headerBlankLines = 2 with preambleBlankLines 0 and 1") {
+		ResolvedStyle phpTightTwo = cFamilyStyle();
+		phpTightTwo.preambleBlankLines = 0;
+		phpTightTwo.headerBlankLines = 2;
+
+		constexpr std::string_view exactTwo = "<?php\n"
+		                                      "/*\n"
+		                                      " * === Example Project (Foo.php) ===\n"
+		                                      " *\n"
+		                                      " * Copyright (c) 2024-2026 Example Ltd.\n"
+		                                      " */\n"
+		                                      "\n"
+		                                      "\n"
+		                                      "namespace App;\n";
+		REQUIRE(processDocument(ProcessRequest{exactTwo, phpTightTwo, header, {}}).status == DocumentStatus::Unchanged);
+
+		// 0, 1, or 3 blank lines after the header all normalise to 2 blank lines and stay Unchanged on re-run.
+		const std::string headerPrefix = "<?php\n"
+		                                 "/*\n"
+		                                 " * === Example Project (Foo.php) ===\n"
+		                                 " *\n"
+		                                 " * Copyright (c) 2024-2026 Example Ltd.\n"
+		                                 " */\n";
+		const std::vector<std::string> variants{
+		    headerPrefix + "namespace App;\n",
+		    headerPrefix + "\nnamespace App;\n",
+		    headerPrefix + "\n\n\nnamespace App;\n",
+		};
+		for (const std::string& input : variants) {
+			const auto res = processDocument(ProcessRequest{input, phpTightTwo, header, {}});
+			REQUIRE(res.status == DocumentStatus::Updated);
+			REQUIRE(res.content == exactTwo);
+			REQUIRE(processDocument(ProcessRequest{res.content, phpTightTwo, header, {}}).status ==
+			    DocumentStatus::Unchanged);
+		}
+
+		// With default headerBlankLines = 1 and preambleBlankLines = 0, 2 blank lines normalise back to 1.
+		ResolvedStyle phpTightOne = cFamilyStyle();
+		phpTightOne.preambleBlankLines = 0;
+		phpTightOne.headerBlankLines = 1;
+		const auto normToOne = processDocument(ProcessRequest{exactTwo, phpTightOne, header, {}});
+		REQUIRE(normToOne.status == DocumentStatus::Updated);
+		REQUIRE(normToOne.content == variants[1]);
+
+		// With preambleBlankLines = 1 and headerBlankLines = 2, both gaps are enforced.
+		ResolvedStyle phpGappedTwo = cFamilyStyle();
+		phpGappedTwo.preambleBlankLines = 1;
+		phpGappedTwo.headerBlankLines = 2;
+		constexpr std::string_view exactGappedTwo = "<?php\n"
+		                                            "\n"
+		                                            "/*\n"
+		                                            " * === Example Project (Foo.php) ===\n"
+		                                            " *\n"
+		                                            " * Copyright (c) 2024-2026 Example Ltd.\n"
+		                                            " */\n"
+		                                            "\n"
+		                                            "\n"
+		                                            "namespace App;\n";
+		const auto gappedRes = processDocument(ProcessRequest{exactTwo, phpGappedTwo, header, {}});
+		REQUIRE(gappedRes.status == DocumentStatus::Updated);
+		REQUIRE(gappedRes.content == exactGappedTwo);
+		REQUIRE(processDocument(ProcessRequest{gappedRes.content, phpGappedTwo, header, {}}).status ==
+		    DocumentStatus::Unchanged);
+	}
+
+	SECTION("applies headerBlankLines = 2 on outdated replacement, legacy replaces, insertion, and ordinary comments") {
+		auto pattern = RegexPattern::compile(R"((?i)copyright \(c\) \d{4}(-\d{4})? Legacy Corp)");
+		REQUIRE(pattern.hasValue());
+		const std::vector<RegexPattern> replaces{pattern.value()};
+
+		ResolvedStyle phpTightTwo = cFamilyStyle();
+		phpTightTwo.preambleBlankLines = 0;
+		phpTightTwo.headerBlankLines = 2;
+
+		constexpr std::string_view expectedCode = "<?php\n"
+		                                          "/*\n"
+		                                          " * === Example Project (Foo.php) ===\n"
+		                                          " *\n"
+		                                          " * Copyright (c) 2024-2026 Example Ltd.\n"
+		                                          " */\n"
+		                                          "\n"
+		                                          "\n"
+		                                          "namespace App;\n";
+
+		// Outdated year in accepted javadoc style
+		constexpr std::string_view outdatedJavadoc = "<?php\n"
+		                                             "/**\n"
+		                                             " * === Example Project (Foo.php) ===\n"
+		                                             " *\n"
+		                                             " * Copyright (c) 2024-2025 Example Ltd.\n"
+		                                             " */\n"
+		                                             "\n"
+		                                             "namespace App;\n";
+		const auto outdatedRes = processDocument(ProcessRequest{outdatedJavadoc, phpTightTwo, header, replaces});
+		REQUIRE(outdatedRes.status == DocumentStatus::Updated);
+		REQUIRE(outdatedRes.content == expectedCode);
+
+		// Legacy header matched via replaces
+		constexpr std::string_view legacy = "<?php\n"
+		                                    "/*\n"
+		                                    " * Copyright (c) 2019-2022 Legacy Corp.\n"
+		                                    " */\n"
+		                                    "\n"
+		                                    "namespace App;\n";
+		const auto legacyRes = processDocument(ProcessRequest{legacy, phpTightTwo, header, replaces});
+		REQUIRE(legacyRes.status == DocumentStatus::Updated);
+		REQUIRE(legacyRes.content == expectedCode);
+
+		// Insertion into a file with no header
+		constexpr std::string_view noHeader = "<?php\n\nnamespace App;\n";
+		const auto insertedRes = processDocument(ProcessRequest{noHeader, phpTightTwo, header, replaces});
+		REQUIRE(insertedRes.status == DocumentStatus::Updated);
+		REQUIRE(insertedRes.content == expectedCode);
+
+		// Insertion above an ordinary leading comment
+		constexpr std::string_view withDocblock = "<?php\n"
+		                                          "/**\n"
+		                                          " * Application entry point.\n"
+		                                          " */\n"
+		                                          "namespace App;\n";
+		const auto docblockRes = processDocument(ProcessRequest{withDocblock, phpTightTwo, header, replaces});
+		REQUIRE(docblockRes.status == DocumentStatus::Updated);
+		REQUIRE(docblockRes.content ==
+		    "<?php\n"
+		    "/*\n"
+		    " * === Example Project (Foo.php) ===\n"
+		    " *\n"
+		    " * Copyright (c) 2024-2026 Example Ltd.\n"
+		    " */\n"
+		    "\n"
+		    "\n"
+		    "/**\n"
+		    " * Application entry point.\n"
+		    " */\n"
+		    "namespace App;\n");
+		REQUIRE(processDocument(ProcessRequest{docblockRes.content, phpTightTwo, header, replaces}).status ==
+		    DocumentStatus::Unchanged);
+	}
+
+	SECTION("empty body receives no trailing blank lines even when headerBlankLines = 2") {
+		ResolvedStyle phpTightTwo = cFamilyStyle();
+		phpTightTwo.preambleBlankLines = 0;
+		phpTightTwo.headerBlankLines = 2;
+
+		constexpr std::string_view preambleOnly = "<?php\n";
+		const auto res = processDocument(ProcessRequest{preambleOnly, phpTightTwo, header, {}});
+		REQUIRE(res.status == DocumentStatus::Updated);
+		REQUIRE(res.content ==
+		    "<?php\n"
+		    "/*\n"
+		    " * === Example Project (Foo.php) ===\n"
+		    " *\n"
+		    " * Copyright (c) 2024-2026 Example Ltd.\n"
+		    " */\n");
+		REQUIRE(
+		    processDocument(ProcessRequest{res.content, phpTightTwo, header, {}}).status == DocumentStatus::Unchanged);
+
+		// Existing header-only file with trailing blank lines has them trimmed cleanly
+		constexpr std::string_view headerOnlyWithTrailing = "<?php\n"
+		                                                    "/*\n"
+		                                                    " * === Example Project (Foo.php) ===\n"
+		                                                    " *\n"
+		                                                    " * Copyright (c) 2024-2026 Example Ltd.\n"
+		                                                    " */\n"
+		                                                    "\n"
+		                                                    "\n";
+		const auto trimmedRes = processDocument(ProcessRequest{headerOnlyWithTrailing, phpTightTwo, header, {}});
+		REQUIRE(trimmedRes.status == DocumentStatus::Updated);
+		REQUIRE(trimmedRes.content == res.content);
+	}
+
+	SECTION("preserves CRLF and UTF-8 BOM with headerBlankLines = 2") {
+		ResolvedStyle phpTightTwo = cFamilyStyle();
+		phpTightTwo.preambleBlankLines = 0;
+		phpTightTwo.headerBlankLines = 2;
+
+		const std::string bomCrlf = "\xEF\xBB\xBF"
+		                            "<?php\r\n"
+		                            "namespace App;\r\n";
+		const auto bomRes = processDocument(ProcessRequest{bomCrlf, phpTightTwo, header, {}});
+		REQUIRE(bomRes.status == DocumentStatus::Updated);
+		REQUIRE(bomRes.content ==
+		    "\xEF\xBB\xBF"
+		    "<?php\r\n"
+		    "/*\r\n"
+		    " * === Example Project (Foo.php) ===\r\n"
+		    " *\r\n"
+		    " * Copyright (c) 2024-2026 Example Ltd.\r\n"
+		    " */\r\n"
+		    "\r\n"
+		    "\r\n"
+		    "namespace App;\r\n");
+		REQUIRE(processDocument(ProcessRequest{bomRes.content, phpTightTwo, header, {}}).status ==
+		    DocumentStatus::Unchanged);
+
+		ResolvedStyle phpGappedTwo = cFamilyStyle();
+		phpGappedTwo.preambleBlankLines = 1;
+		phpGappedTwo.headerBlankLines = 2;
+
+		const auto crlfGapped =
+		    processDocument(ProcessRequest{"<?php\r\nnamespace App;\r\n", phpGappedTwo, header, {}});
+		REQUIRE(crlfGapped.status == DocumentStatus::Updated);
+		REQUIRE(crlfGapped.content ==
+		    "<?php\r\n"
+		    "\r\n"
+		    "/*\r\n"
+		    " * === Example Project (Foo.php) ===\r\n"
+		    " *\r\n"
+		    " * Copyright (c) 2024-2026 Example Ltd.\r\n"
+		    " */\r\n"
+		    "\r\n"
+		    "\r\n"
+		    "namespace App;\r\n");
+		REQUIRE(processDocument(ProcessRequest{crlfGapped.content, phpGappedTwo, header, {}}).status ==
+		    DocumentStatus::Unchanged);
+	}
+
+	SECTION("works with padded line styles and headerBlankLines = 2") {
+		const CommentStyle hashFramed{
+		    .name = "hash_framed", .open = "", .line = "# ", .close = "", .padTop = true, .padBottom = true};
+		const CommentStyle hashPlain{.name = "hash", .open = "", .line = "# ", .close = ""};
+		const ResolvedStyle framedTwo{
+		    .primary = hashFramed, .accept = {hashFramed, hashPlain}, .preambleBlankLines = 0, .headerBlankLines = 2};
+
+		constexpr std::string_view scriptWithComment = "#!/bin/sh\n"
+		                                               "# Run checks\n"
+		                                               "set -e\n";
+		const auto stamped = processDocument(ProcessRequest{scriptWithComment, framedTwo, header, {}});
+		REQUIRE(stamped.status == DocumentStatus::Updated);
+		REQUIRE(stamped.content ==
+		    "#!/bin/sh\n"
+		    "#\n"
+		    "# === Example Project (Foo.php) ===\n"
+		    "#\n"
+		    "# Copyright (c) 2024-2026 Example Ltd.\n"
+		    "#\n"
+		    "\n"
+		    "\n"
+		    "# Run checks\n"
+		    "set -e\n");
+		REQUIRE(processDocument(ProcessRequest{stamped.content, framedTwo, header, {}}).status ==
+		    DocumentStatus::Unchanged);
+
+		// Normalises 1 blank line after padded line header to 2
+		constexpr std::string_view oneBlankLine = "#!/bin/sh\n"
+		                                          "#\n"
+		                                          "# === Example Project (Foo.php) ===\n"
+		                                          "#\n"
+		                                          "# Copyright (c) 2024-2026 Example Ltd.\n"
+		                                          "#\n"
+		                                          "\n"
+		                                          "# Run checks\n"
+		                                          "set -e\n";
+		const auto normalised = processDocument(ProcessRequest{oneBlankLine, framedTwo, header, {}});
+		REQUIRE(normalised.status == DocumentStatus::Updated);
+		REQUIRE(normalised.content == stamped.content);
+	}
+}

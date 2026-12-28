@@ -25,16 +25,18 @@ completion, hover docs, and validation in JetBrains IDEs and VS Code (Taplo / Ev
 ### Top-Level Keys
 
 ```toml
-min_version = "0.1.6"
+min_version = "0.2.1"
 preamble_blank_lines = 1
+header_blank_lines = 1
 excludes = ["vendor/**", "build/**", "regex:\\.generated\\."]
 ```
 
 - `min_version` *(optional `string`, strict `X.Y.Z`)*: Minimum required Rightstamp SemVer version. Evaluated before all
   other configuration keys and templates so older local binaries immediately fail with an actionable upgrade message
-  rather than reporting unknown-key or unknown-filter errors. Pre-release and development builds (`0.1.6-rc.1`,
-  `0.1.6-dev+...`) satisfy `min_version = "0.1.6"`.
+  rather than reporting unknown-key or unknown-filter errors. Pre-release and development builds (`0.2.1-rc.1`,
+  `0.2.1-dev+...`) satisfy `min_version = "0.2.1"`.
 - `preamble_blank_lines` *(optional `integer`, `0` or `1`, default `1`)*: Number of blank lines inserted between a file preamble (such as `<?php`, `<?xml ... ?>`, `#!`, or Docker parser directives) and the copyright header. Can be overridden per `[[style]]` rule.
+- `header_blank_lines` *(optional `integer`, `1` or `2`, default `1`)*: Number of blank lines inserted between the copyright header and the first line of the body (files with an empty body receive no trailing blank lines). Can be overridden per `[[style]]` rule.
 - `excludes` *(optional `string[]`)*: Global exclusion patterns evaluated before every `[[license]]` rule.
 
 ### `[git]`
@@ -97,6 +99,7 @@ filenames = ["CustomBuild"]
 style = "slashstar"
 accept = ["slashstar", "javadoc", "doubleslash"]
 preamble_blank_lines = 0
+header_blank_lines = 2
 ```
 
 - `extensions` *(optional `string[]`)*: File extensions (leading `.` optional, matched case-insensitively).
@@ -104,6 +107,7 @@ preamble_blank_lines = 0
 - `style` *(required `string`)*: Primary comment style name used when inserting or normalising headers.
 - `accept` *(optional `string[]`)*: Comment styles recognised when scanning existing headers. Defaults to `[style]` when omitted; `style` is always accepted. Existing headers matched in another accepted style are normalised to `style` in `fix` mode.
 - `preamble_blank_lines` *(optional `integer`, `0` or `1`)*: Overrides the top-level `preamble_blank_lines` setting for files matched by this rule. Inherits the top-level value (default `1`) when omitted.
+- `header_blank_lines` *(optional `integer`, `1` or `2`)*: Overrides the top-level `header_blank_lines` setting for files matched by this rule. Inherits the top-level value (default `1`) when omitted.
 
 ### `[comment_styles.<name>]`
 

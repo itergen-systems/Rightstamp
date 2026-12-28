@@ -129,8 +129,9 @@ validation in JetBrains IDEs and VS Code):
 
 ```toml
 #:schema https://github.com/itergen-systems/Rightstamp/releases/latest/download/rightstamp.schema.json
-min_version = "0.1.6"
+min_version = "0.2.1"
 preamble_blank_lines = 1 # set to 0 for no blank line after <?php, <?xml, #!, or Docker directives
+header_blank_lines = 1   # set to 2 for two blank lines between the header and body
 excludes = ["vendor/**", "node_modules/**", "rightstamp.toml"]
 
 [git]
@@ -164,10 +165,11 @@ Copyright (c) {{ creationYear }}{% if endYear > creationYear %}-{{ endYear }}{% 
 replaces = ['(?i)copyright \(c\) \d{4}(-\d{4})? Legacy Corp']
 
 [[style]]
-extensions = ["php", "js", "ts"]
+extensions = ["php"]
 style = "slashstar"
 accept = ["slashstar", "javadoc", "doubleslash"]
 preamble_blank_lines = 0
+header_blank_lines = 2
 
 [[style]]
 extensions = ["sh"]

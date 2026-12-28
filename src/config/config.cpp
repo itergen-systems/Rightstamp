@@ -41,7 +41,8 @@ std::string Diagnostic::format() const {
 }
 
 style::StyleRegistry buildStyleRegistry(const Config& config) {
-	style::StyleRegistry registry = style::StyleRegistry::withDefaults(config.preambleBlankLines);
+	style::StyleRegistry registry =
+	    style::StyleRegistry::withDefaults(config.preambleBlankLines, config.headerBlankLines);
 
 	for (const auto& [name, custom] : config.commentStyles) {
 		registry.registerCustomStyle(style::CommentStyle{.name = custom.name,
@@ -53,7 +54,8 @@ style::StyleRegistry buildStyleRegistry(const Config& config) {
 	}
 
 	for (const StyleRule& rule : config.styles) {
-		registry.addRule(rule.extensions, rule.filenames, rule.style, rule.accept, rule.preambleBlankLines);
+		registry.addRule(
+		    rule.extensions, rule.filenames, rule.style, rule.accept, rule.preambleBlankLines, rule.headerBlankLines);
 	}
 
 	return registry;
