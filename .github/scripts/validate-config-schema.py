@@ -13,6 +13,7 @@ from typing import Any
 
 EXPECTED_ROOT_KEYS = {
     "min_version",
+    "preamble_blank_lines",
     "excludes",
     "git",
     "props",
@@ -67,6 +68,12 @@ def validate_node(
 
     if "enum" in schema and instance not in schema["enum"]:
         errors.append(f"{path}: '{instance}' is not one of {schema['enum']}")
+
+    if isinstance(instance, (int, float)) and not isinstance(instance, bool):
+        if "minimum" in schema and instance < schema["minimum"]:
+            errors.append(f"{path}: value {instance} is less than minimum {schema['minimum']}")
+        if "maximum" in schema and instance > schema["maximum"]:
+            errors.append(f"{path}: value {instance} is greater than maximum {schema['maximum']}")
 
     if isinstance(instance, str):
         if "minLength" in schema and len(instance) < schema["minLength"]:

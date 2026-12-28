@@ -212,10 +212,10 @@ bool looksLikeForeignLicense(std::string_view strippedText) {
 }
 
 std::string assembleDocument(bool hasBom, std::string_view preambleText, std::string_view formattedHeader,
-    std::string_view bodyText, std::string_view lineEnding) {
+    std::string_view bodyText, std::string_view lineEnding, std::size_t preambleBlankLines) {
 	std::string out;
 	out.reserve((hasBom ? utf8Bom.size() : 0) + preambleText.size() + formattedHeader.size() + bodyText.size() +
-	    (lineEnding.size() * 4));
+	    (lineEnding.size() * (3 + preambleBlankLines)));
 
 	if (hasBom) {
 		out.append(utf8Bom);
@@ -223,7 +223,9 @@ std::string assembleDocument(bool hasBom, std::string_view preambleText, std::st
 	if (!preambleText.empty()) {
 		out.append(preambleText);
 		out.append(lineEnding);
-		out.append(lineEnding);
+		for (std::size_t i = 0; i < preambleBlankLines; ++i) {
+			out.append(lineEnding);
+		}
 	}
 
 	out.append(formattedHeader);
@@ -306,8 +308,8 @@ DocumentResult processDocument(const ProcessRequest& request) {
 
 		// 1. Exact header match in primary style
 		if (extracted->styleName == resolvedStyle.primary.name && extracted->rawText == formattedHeader) {
-			std::string candidate =
-			    assembleDocument(hasBom, preambleText, formattedHeader, bodyAfterComment, lineEnding);
+			std::string candidate = assembleDocument(
+			    hasBom, preambleText, formattedHeader, bodyAfterComment, lineEnding, resolvedStyle.preambleBlankLines);
 			if (candidate == content) {
 				return DocumentResult{.status = DocumentStatus::Unchanged, .content = {}};
 			}
@@ -318,8 +320,8 @@ DocumentResult processDocument(const ProcessRequest& request) {
 		const bool isLegacyOrOutdated = matchesAnyReplace(*extracted, request.replaces) ||
 		    (normalizeForYearComparison(extracted->strippedText) == normalizeForYearComparison(request.renderedHeader));
 		if (isLegacyOrOutdated) {
-			std::string candidate =
-			    assembleDocument(hasBom, preambleText, formattedHeader, bodyAfterComment, lineEnding);
+			std::string candidate = assembleDocument(
+			    hasBom, preambleText, formattedHeader, bodyAfterComment, lineEnding, resolvedStyle.preambleBlankLines);
 			if (candidate == content) {
 				return DocumentResult{.status = DocumentStatus::Unchanged, .content = {}};
 			}
@@ -335,7 +337,8 @@ DocumentResult processDocument(const ProcessRequest& request) {
 	}
 
 	const std::string_view bodyText = content.substr(firstContentOffset);
-	std::string updated = assembleDocument(hasBom, preambleText, formattedHeader, bodyText, lineEnding);
+	std::string updated =
+	    assembleDocument(hasBom, preambleText, formattedHeader, bodyText, lineEnding, resolvedStyle.preambleBlankLines);
 	if (updated == content) {
 		return DocumentResult{.status = DocumentStatus::Unchanged, .content = {}};
 	}

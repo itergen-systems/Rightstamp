@@ -504,3 +504,222 @@ style = "html"
 		REQUIRE(repo.readFile("assets/logo.svg") == lfsPointer);
 	}
 }
+
+TEST_CASE("CLI reproduces and accepts all five configurable header layouts end-to-end", "[app][e2e]") {
+	const TempGitRepo repo{"configurable_header_layouts"};
+
+	repo.writeFile("rightstamp.toml", R"toml(
+preamble_blank_lines = 0
+excludes = ["rightstamp.toml"]
+
+[props]
+project = "Example Project"
+owner = "Example Ltd."
+
+[comment_styles.xml_tilde]
+open = "<!--"
+line = "  ~ "
+close = "  -->"
+
+[comment_styles.hash_closed]
+line = "# "
+pad_bottom = true
+
+[comment_styles.hash_framed]
+line = "# "
+pad_top = true
+pad_bottom = true
+
+[[license]]
+name = "proprietary"
+includes = ["**/*"]
+text = """
+{% set headerYear = originalComment | regexExtract("Copyright \\(c\\) (\\d{4})", 1) | toInt %}
+{% set creationYear = headerYear ?? startYear %}
+=== {{ props.project }} ({{ filename }}) ===
+
+NOTICE OF LICENCE AND COPYRIGHT
+Copyright (c) {{ creationYear }}{% if endYear > creationYear %}-{{ endYear }}{% endif %} {{ props.owner }}
+"""
+
+[[style]]
+extensions = ["xml"]
+style = "xml_tilde"
+accept = ["xml_tilde", "html"]
+
+[[style]]
+extensions = ["py", "yml", "conf", "hcl", "dockerfile"]
+filenames = ["Dockerfile", "Containerfile"]
+style = "hash_closed"
+accept = ["hash_closed", "hash"]
+
+[[style]]
+extensions = ["sh"]
+filenames = ["pre-commit"]
+style = "hash_framed"
+accept = ["hash_framed", "hash"]
+)toml");
+
+	const std::string targetPhp = "<?php\n"
+	                              "/*\n"
+	                              " * === Example Project (Foo.php) ===\n"
+	                              " *\n"
+	                              " * NOTICE OF LICENCE AND COPYRIGHT\n"
+	                              " * Copyright (c) 2024-2026 Example Ltd.\n"
+	                              " */\n"
+	                              "\n"
+	                              "namespace App;\n";
+
+	const std::string targetXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+	                              "<!--\n"
+	                              "  ~ === Example Project (phpunit.xml) ===\n"
+	                              "  ~\n"
+	                              "  ~ NOTICE OF LICENCE AND COPYRIGHT\n"
+	                              "  ~ Copyright (c) 2026 Example Ltd.\n"
+	                              "  -->\n"
+	                              "\n"
+	                              "<phpunit>\n";
+
+	const std::string targetPy = "# === Example Project (main.py) ===\n"
+	                             "#\n"
+	                             "# NOTICE OF LICENCE AND COPYRIGHT\n"
+	                             "# Copyright (c) 2026 Example Ltd.\n"
+	                             "#\n"
+	                             "\n"
+	                             "from __future__ import annotations\n";
+
+	const std::string targetHook = "#!/bin/sh\n"
+	                               "#\n"
+	                               "# === Example Project (pre-commit) ===\n"
+	                               "#\n"
+	                               "# NOTICE OF LICENCE AND COPYRIGHT\n"
+	                               "# Copyright (c) 2026 Example Ltd.\n"
+	                               "#\n"
+	                               "\n"
+	                               "set -e\n";
+
+	const std::string targetDockerfile = "# syntax=docker/dockerfile:1\n"
+	                                     "# === Example Project (Dockerfile) ===\n"
+	                                     "#\n"
+	                                     "# NOTICE OF LICENCE AND COPYRIGHT\n"
+	                                     "# Copyright (c) 2026 Example Ltd.\n"
+	                                     "#\n"
+	                                     "\n"
+	                                     "FROM alpine\n";
+
+	repo.writeFile("src/Foo.php", targetPhp);
+	repo.writeFile("phpunit.xml", targetXml);
+	repo.writeFile("scripts/main.py", targetPy);
+	repo.writeFile(".githooks/pre-commit", targetHook);
+	repo.writeFile("Dockerfile", targetDockerfile);
+	repo.runGitOk({"add", "."});
+	repo.commitAt("initial layouts", "2026-03-01T12:00:00+00:00");
+
+	// 1. All five already-correct layouts report `unchanged` and check exits 0.
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 2> args{"check", "--verbose"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(out.str().find("unchanged: src/Foo.php") != std::string::npos);
+		REQUIRE(out.str().find("unchanged: phpunit.xml") != std::string::npos);
+		REQUIRE(out.str().find("unchanged: scripts/main.py") != std::string::npos);
+		REQUIRE(out.str().find("unchanged: .githooks/pre-commit") != std::string::npos);
+		REQUIRE(out.str().find("unchanged: Dockerfile") != std::string::npos);
+		REQUIRE(err.str().empty());
+	}
+
+	// 2. Introduce gap-only and framing-only deviations on every file -> check reports needs update.
+	repo.writeFile("src/Foo.php",
+	    "<?php\n"
+	    "\n"
+	    "/*\n"
+	    " * === Example Project (Foo.php) ===\n"
+	    " *\n"
+	    " * NOTICE OF LICENCE AND COPYRIGHT\n"
+	    " * Copyright (c) 2024-2026 Example Ltd.\n"
+	    " */\n"
+	    "\n"
+	    "namespace App;\n");
+	repo.writeFile("phpunit.xml",
+	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+	    "\n"
+	    "<!--\n"
+	    "  ~ === Example Project (phpunit.xml) ===\n"
+	    "  ~\n"
+	    "  ~ NOTICE OF LICENCE AND COPYRIGHT\n"
+	    "  ~ Copyright (c) 2026 Example Ltd.\n"
+	    "  -->\n"
+	    "\n"
+	    "<phpunit>\n");
+	repo.writeFile("scripts/main.py",
+	    "# === Example Project (main.py) ===\n"
+	    "#\n"
+	    "# NOTICE OF LICENCE AND COPYRIGHT\n"
+	    "# Copyright (c) 2026 Example Ltd.\n"
+	    "\n"
+	    "from __future__ import annotations\n");
+	repo.writeFile(".githooks/pre-commit",
+	    "#!/bin/sh\n"
+	    "\n"
+	    "# === Example Project (pre-commit) ===\n"
+	    "#\n"
+	    "# NOTICE OF LICENCE AND COPYRIGHT\n"
+	    "# Copyright (c) 2026 Example Ltd.\n"
+	    "\n"
+	    "set -e\n");
+	repo.writeFile("Dockerfile",
+	    "# syntax=docker/dockerfile:1\n"
+	    "\n"
+	    "# === Example Project (Dockerfile) ===\n"
+	    "#\n"
+	    "# NOTICE OF LICENCE AND COPYRIGHT\n"
+	    "# Copyright (c) 2026 Example Ltd.\n"
+	    "\n"
+	    "FROM alpine\n");
+
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 1> args{"check"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::ChangesNeeded);
+		REQUIRE(out.str().find("needs update: src/Foo.php") != std::string::npos);
+		REQUIRE(out.str().find("needs update: phpunit.xml") != std::string::npos);
+		REQUIRE(out.str().find("needs update: scripts/main.py") != std::string::npos);
+		REQUIRE(out.str().find("needs update: .githooks/pre-commit") != std::string::npos);
+		REQUIRE(out.str().find("needs update: Dockerfile") != std::string::npos);
+		REQUIRE(err.str().empty());
+	}
+
+	// 3. `fix` normalises all five files back to the exact byte-for-byte targets.
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 1> args{"fix"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(err.str().empty());
+	}
+	REQUIRE(repo.readFile("src/Foo.php") == targetPhp);
+	REQUIRE(repo.readFile("phpunit.xml") == targetXml);
+	REQUIRE(repo.readFile("scripts/main.py") == targetPy);
+	REQUIRE(repo.readFile(".githooks/pre-commit") == targetHook);
+	REQUIRE(repo.readFile("Dockerfile") == targetDockerfile);
+
+	// 4. Second `fix` changes nothing and `check` exits 0.
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 1> fixArgs{"fix"};
+		REQUIRE(rightstamp::run(fixArgs, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(out.str().empty());
+		REQUIRE(err.str().empty());
+	}
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 1> checkArgs{"check"};
+		REQUIRE(rightstamp::run(checkArgs, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(out.str().empty());
+		REQUIRE(err.str().empty());
+	}
+}

@@ -41,15 +41,19 @@ std::string Diagnostic::format() const {
 }
 
 style::StyleRegistry buildStyleRegistry(const Config& config) {
-	style::StyleRegistry registry = style::StyleRegistry::withDefaults();
+	style::StyleRegistry registry = style::StyleRegistry::withDefaults(config.preambleBlankLines);
 
 	for (const auto& [name, custom] : config.commentStyles) {
-		registry.registerCustomStyle(
-		    style::CommentStyle{.name = custom.name, .open = custom.open, .line = custom.line, .close = custom.close});
+		registry.registerCustomStyle(style::CommentStyle{.name = custom.name,
+		    .open = custom.open,
+		    .line = custom.line,
+		    .close = custom.close,
+		    .padTop = custom.padTop,
+		    .padBottom = custom.padBottom});
 	}
 
 	for (const StyleRule& rule : config.styles) {
-		registry.addRule(rule.extensions, rule.filenames, rule.style, rule.accept);
+		registry.addRule(rule.extensions, rule.filenames, rule.style, rule.accept, rule.preambleBlankLines);
 	}
 
 	return registry;

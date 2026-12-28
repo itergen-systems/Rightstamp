@@ -55,6 +55,8 @@ struct CommentStyleDefinition {
 	std::string open;
 	std::string line;
 	std::string close;
+	bool padTop = false;
+	bool padBottom = false;
 };
 
 struct StyleRule {
@@ -62,6 +64,7 @@ struct StyleRule {
 	std::vector<std::string> filenames;
 	std::string style;
 	std::vector<std::string> accept;
+	std::optional<std::size_t> preambleBlankLines = std::nullopt;
 };
 
 struct LicenseRule {
@@ -78,6 +81,7 @@ struct Config {
 	std::optional<std::filesystem::path> configPath;
 	std::filesystem::path baseDir;
 	std::optional<std::string> minVersion;
+	std::size_t preambleBlankLines = 1;
 	GitConfig git;
 	PropertyMap props;
 	std::vector<PathMatcher> excludes;

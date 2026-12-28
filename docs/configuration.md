@@ -25,14 +25,16 @@ completion, hover docs, and validation in JetBrains IDEs and VS Code (Taplo / Ev
 ### Top-Level Keys
 
 ```toml
-min_version = "0.1.0"
+min_version = "0.1.6"
+preamble_blank_lines = 1
 excludes = ["vendor/**", "build/**", "regex:\\.generated\\."]
 ```
 
 - `min_version` *(optional `string`, strict `X.Y.Z`)*: Minimum required Rightstamp SemVer version. Evaluated before all
   other configuration keys and templates so older local binaries immediately fail with an actionable upgrade message
-  rather than reporting unknown-key or unknown-filter errors. Pre-release and development builds (`0.1.0-rc.1`,
-  `0.1.0-dev+...`) satisfy `min_version = "0.1.0"`.
+  rather than reporting unknown-key or unknown-filter errors. Pre-release and development builds (`0.1.6-rc.1`,
+  `0.1.6-dev+...`) satisfy `min_version = "0.1.6"`.
+- `preamble_blank_lines` *(optional `integer`, `0` or `1`, default `1`)*: Number of blank lines inserted between a file preamble (such as `<?php`, `<?xml ... ?>`, `#!`, or Docker parser directives) and the copyright header. Can be overridden per `[[style]]` rule.
 - `excludes` *(optional `string[]`)*: Global exclusion patterns evaluated before every `[[license]]` rule.
 
 ### `[git]`
@@ -94,12 +96,14 @@ extensions = ["php", "js", "ts"]
 filenames = ["CustomBuild"]
 style = "slashstar"
 accept = ["slashstar", "javadoc", "doubleslash"]
+preamble_blank_lines = 0
 ```
 
 - `extensions` *(optional `string[]`)*: File extensions (leading `.` optional, matched case-insensitively).
 - `filenames` *(optional `string[]`)*: Exact basenames (e.g. `Makefile`, `CMakeLists.txt`). At least one of `extensions` or `filenames` is required.
 - `style` *(required `string`)*: Primary comment style name used when inserting or normalising headers.
 - `accept` *(optional `string[]`)*: Comment styles recognised when scanning existing headers. Defaults to `[style]` when omitted; `style` is always accepted. Existing headers matched in another accepted style are normalised to `style` in `fix` mode.
+- `preamble_blank_lines` *(optional `integer`, `0` or `1`)*: Overrides the top-level `preamble_blank_lines` setting for files matched by this rule. Inherits the top-level value (default `1`) when omitted.
 
 ### `[comment_styles.<name>]`
 
@@ -111,11 +115,21 @@ open = "(*"
 line = " * "
 close = " *)"
 
-[comment_styles.custom_sql]
-line = "-- "
+[comment_styles.hash_closed]
+line = "# "
+pad_bottom = true
+
+[comment_styles.hash_framed]
+line = "# "
+pad_top = true
+pad_bottom = true
 ```
 
-A custom style must define either a non-empty `line` prefix (line style) or both `open` and `close` (block style, with optional `line` prefix).
+A custom style must define either a non-empty `line` prefix containing at least one non-whitespace character (line style) or both `open` and `close` (block style, with optional `line` prefix).
+
+- `open`, `close` *(optional `string`, block styles)*: Opening and closing delimiters; must either both be set or both be omitted.
+- `line` *(optional `string`)*: Per-line prefix. Required (with non-whitespace characters) for line styles; optional for block styles.
+- `pad_top`, `pad_bottom` *(optional `bool`, default `false`, line styles only)*: Emit a bare (right-trimmed) `line` prefix line above and/or below the header without turning the style into a block comment (e.g. `#` for `line = "# "`). Cannot be combined with `open` / `close`.
 
 ## 3. Scope Matching & Precedence
 
