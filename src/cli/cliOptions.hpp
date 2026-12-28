@@ -30,6 +30,9 @@ enum class Command : std::uint8_t {
 	Version,
 	Check,
 	Fix,
+	SelfHelp,
+	SelfUpdate,
+	SelfUninstall,
 };
 
 enum class Verbosity : std::uint8_t {
@@ -43,6 +46,9 @@ struct CliOptions {
 	std::optional<std::filesystem::path> configPath;
 	bool allowShallow = false;
 	bool dryRun = false;
+	bool checkOnly = false;
+	bool assumeYes = false;
+	std::optional<std::string> targetVersion;
 	Verbosity verbosity = Verbosity::Normal;
 	bool hasPathSeparator = false;
 	std::vector<std::string> paths;

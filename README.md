@@ -86,8 +86,20 @@ irm https://github.com/itergen-systems/Rightstamp/releases/latest/download/insta
 
 Interactive terminals present an arrow-key selector to choose between a **User-scoped** install (no admin required) and
 a **System-wide** install (`sudo` / UAC Administrator), installing under native vendor-scoped `Itergen Systems`
-directories. For headless scripts, pass `--user --yes` (or `-Scope User -Yes` in PowerShell); to uninstall, pass
-`--uninstall` (or `-Uninstall`).
+directories. For headless scripts, pass `--user --yes` (or `-Scope User -Yes` in PowerShell).
+
+Standalone installations can be updated or removed directly from the CLI:
+
+```sh
+rightstamp self update --check     # check if a newer stable release is available
+rightstamp self update             # update in place to the latest stable release
+rightstamp self update 0.2.0       # install or roll back to a specific X.Y.Z release
+rightstamp self uninstall          # remove the standalone installation (pass -y to skip prompt)
+```
+
+Installations managed by Homebrew, Scoop, APT, Winget, or Chocolatey should be upgraded and removed through their
+respective package managers (`rightstamp self update --check` still reports available updates and shows the matching
+package manager command).
 
 ## Building from Source
 
@@ -171,6 +183,7 @@ Usage: rightstamp <command> [options] [-- <paths>...]
 Commands:
   check              Verify copyright headers without modifying files
   fix                Insert or update copyright headers in place
+  self               Manage a standalone Rightstamp installation
 
 Options:
   -c, --config <path>  Path to rightstamp.toml config file
@@ -180,6 +193,24 @@ Options:
   -v, --verbose        Show unchanged and skipped files with reasons
   -h, --help           Show this help message
   -V, --version        Show the Rightstamp version
+```
+
+For standalone installation management:
+
+```text
+Usage: rightstamp self <subcommand> [options]
+
+Subcommands:
+  update [version]   Update a standalone installation to the latest stable
+                     release (or a specific X.Y.Z version)
+  uninstall          Remove a standalone Rightstamp installation
+
+Options:
+      --check        Check for a newer stable release without updating (update only)
+  -y, --yes          Skip confirmation prompts (uninstall only)
+  -q, --quiet        Suppress normal output (errors still print to stderr)
+  -v, --verbose      Show detailed diagnostic output
+  -h, --help         Show this help message
 ```
 
 ### Exit Codes

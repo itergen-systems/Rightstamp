@@ -86,4 +86,41 @@ template <typename T, typename E> class Result {
 	std::variant<T, E> storage;
 };
 
+template <typename E> class Result<void, E> {
+  public:
+	[[nodiscard]] static Result ok() {
+		return Result{std::in_place_index<0>, std::monostate{}};
+	}
+
+	[[nodiscard]] static Result err(E error) {
+		return Result{std::in_place_index<1>, std::move(error)};
+	}
+
+	[[nodiscard]] bool hasValue() const noexcept {
+		return storage.index() == 0;
+	}
+
+	[[nodiscard]] explicit operator bool() const noexcept {
+		return hasValue();
+	}
+
+	[[nodiscard]] const E& error() const& {
+		return std::get<1>(storage);
+	}
+
+	[[nodiscard]] E& error() & {
+		return std::get<1>(storage);
+	}
+
+	[[nodiscard]] E&& error() && {
+		return std::get<1>(std::move(storage));
+	}
+
+  private:
+	template <std::size_t Index, typename Arg>
+	explicit Result(std::in_place_index_t<Index> tag, Arg&& arg) : storage(tag, std::forward<Arg>(arg)) {}
+
+	std::variant<std::monostate, E> storage;
+};
+
 } // namespace rightstamp::util

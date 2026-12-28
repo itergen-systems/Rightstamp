@@ -32,4 +32,7 @@ namespace rightstamp::cli {
 /// Returns formatted CLI usage and help text.
 [[nodiscard]] std::string usageText();
 
+/// Returns formatted usage and help text for `rightstamp self`.
+[[nodiscard]] std::string selfUsageText();
+
 } // namespace rightstamp::cli

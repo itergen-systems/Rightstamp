@@ -442,6 +442,58 @@ verify_sha256() {
 	[ "$actual" = "$expected" ] || fail "SHA-256 checksum mismatch for '$asset_name' (expected $expected, got $actual)"
 }
 
+toml_escape() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+write_install_receipt() {
+	receipt_tmp="${TMP_DIR}/install.toml"
+	receipt_app_dir="$VENDOR_APP_DIR"
+	receipt_bin_dir="$INSTALL_BIN_DIR"
+	receipt_symlink=""
+	if [ -n "$SYMLINK_DIR" ]; then
+		receipt_symlink="${SYMLINK_DIR}/${BIN_NAME}"
+	fi
+
+	if [ "$PLATFORM" = "windows" ] && command -v cygpath >/dev/null 2>&1; then
+		[ -n "$receipt_app_dir" ] && receipt_app_dir=$(cygpath -w "$receipt_app_dir")
+		receipt_bin_dir=$(cygpath -w "$receipt_bin_dir")
+	fi
+
+	receipt_modify_path="false"
+	if [ "$PLATFORM" = "windows" ]; then
+		if [ "$MODIFY_PATH" != "no" ] && [ -z "$CUSTOM_DIR" ]; then
+			receipt_modify_path="true"
+		fi
+	elif [ "$MODIFY_PATH" = "yes" ]; then
+		receipt_modify_path="true"
+	fi
+
+	{
+		printf 'schema_version = 1\n'
+		printf 'install_method = "standalone"\n'
+		printf 'scope = "%s"\n' "$(toml_escape "$SCOPE")"
+		printf 'modify_path = %s\n' "$receipt_modify_path"
+		if [ -n "$receipt_app_dir" ]; then
+			printf 'app_dir = "%s"\n' "$(toml_escape "$receipt_app_dir")"
+		fi
+		printf 'bin_dir = "%s"\n' "$(toml_escape "$receipt_bin_dir")"
+		if [ -n "$receipt_symlink" ]; then
+			printf 'symlink_path = "%s"\n' "$(toml_escape "$receipt_symlink")"
+		fi
+	} > "$receipt_tmp"
+
+	if [ -n "$VENDOR_APP_DIR" ]; then
+		receipt_dest="${VENDOR_APP_DIR}/install.toml"
+	else
+		receipt_dest="${INSTALL_BIN_DIR}/.rightstamp-install.toml"
+	fi
+	run_privileged cp "$receipt_tmp" "$receipt_dest"
+	if [ "$PLATFORM" != "windows" ]; then
+		run_privileged chmod 0644 "$receipt_dest"
+	fi
+}
+
 detect_platform
 command -v curl >/dev/null 2>&1 || fail "'curl' is required to download Rightstamp"
 
@@ -488,6 +540,9 @@ if [ "$UNINSTALL" -eq 1 ]; then
 		info "Removed ${VENDOR_APP_DIR}"
 	elif [ -f "$DEST_BIN" ]; then
 		run_privileged rm -f "$DEST_BIN"
+		if [ -f "${INSTALL_BIN_DIR}/.rightstamp-install.toml" ]; then
+			run_privileged rm -f "${INSTALL_BIN_DIR}/.rightstamp-install.toml"
+		fi
 		info "Removed ${DEST_BIN}"
 	else
 		info "Rightstamp was not installed at ${DEST_BIN}"
@@ -558,6 +613,8 @@ if [ -n "$SYMLINK_DIR" ]; then
 	EFFECTIVE_BIN="${SYMLINK_DIR}/${BIN_NAME}"
 	PATH_CHECK_DIR="$SYMLINK_DIR"
 fi
+
+write_install_receipt
 
 info "Installed binary: ${DEST_BIN}"
 if [ -n "$SYMLINK_DIR" ]; then

@@ -17,7 +17,6 @@ add_library(rightstamp_git STATIC
 	gitCliHistoryProvider.cpp
 	gitCliHistoryProvider.hpp
 	historyProvider.hpp
-	processRunner.cpp
 	processRunner.hpp
 	yearResolver.cpp
 	yearResolver.hpp
