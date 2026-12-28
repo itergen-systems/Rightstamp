@@ -337,6 +337,39 @@ TEST_CASE(
 		    DocumentStatus::SkippedBinary);
 	}
 
+	SECTION("skips Git LFS v1 pointer files without modifying them") {
+		constexpr std::string_view lfsLf =
+		    "version https://git-lfs.github.com/spec/v1\n"
+		    "oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\n"
+		    "size 12345\n";
+		REQUIRE(processDocument(ProcessRequest{lfsLf, htmlStyle(), header, {}}).status ==
+		    DocumentStatus::SkippedLfsPointer);
+		REQUIRE_FALSE(rightstamp::document::extractOriginalComment(lfsLf, htmlStyle().accept).has_value());
+
+		constexpr std::string_view lfsCrlfWithExt =
+		    "version https://git-lfs.github.com/spec/v1\r\n"
+		    "ext-0-foo sha256:0000000000000000000000000000000000000000000000000000000000000000\r\n"
+		    "oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\r\n"
+		    "size 999\r\n";
+		REQUIRE(processDocument(ProcessRequest{lfsCrlfWithExt, htmlStyle(), header, {}}).status ==
+		    DocumentStatus::SkippedLfsPointer);
+
+		// Files that merely mention the spec URL, omit oid/size, or exceed 1024 bytes are not LFS pointers.
+		constexpr std::string_view notPointerMissingOid = "version https://git-lfs.github.com/spec/v1\nsize 12\n";
+		REQUIRE(processDocument(ProcessRequest{notPointerMissingOid, htmlStyle(), header, {}}).status ==
+		    DocumentStatus::Updated);
+
+		constexpr std::string_view notPointerInComment =
+		    "<!-- version https://git-lfs.github.com/spec/v1 -->\n<svg/>\n";
+		REQUIRE(processDocument(ProcessRequest{notPointerInComment, htmlStyle(), header, {}}).status ==
+		    DocumentStatus::Updated);
+
+		std::string oversizedPointer{lfsLf};
+		oversizedPointer.append(1024, 'x');
+		REQUIRE(processDocument(ProcessRequest{oversizedPointer, htmlStyle(), header, {}}).status ==
+		    DocumentStatus::Updated);
+	}
+
 	SECTION("skips empty and whitespace-only files (including BOM-only)") {
 		REQUIRE(processDocument(ProcessRequest{"", cFamilyStyle(), header, {}}).status == DocumentStatus::SkippedEmpty);
 		REQUIRE(processDocument(ProcessRequest{"  \r\n\t \n", cFamilyStyle(), header, {}}).status ==

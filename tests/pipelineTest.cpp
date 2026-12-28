@@ -222,4 +222,29 @@ TEST_CASE("runPipeline applies migration ForceCurrentOnWrite, dry-run, and error
 		REQUIRE(res.value().updated == 1);
 		REQUIRE(dir.readFile("src/migrate.cpp").find("2023-2026") != std::string::npos);
 	}
+
+	SECTION("skips Git LFS pointer files and leaves them untouched on disk in fix mode") {
+		constexpr std::string_view lfsPointer =
+		    "version https://git-lfs.github.com/spec/v1\n"
+		    "oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\n"
+		    "size 4096\n";
+		dir.writeFile("assets/icon.xml", lfsPointer);
+
+		rightstamp::engine::PipelineOptions opts;
+		opts.repoRoot = dir.path;
+		opts.workingDir = dir.path;
+		opts.mode = rightstamp::engine::RunMode::Fix;
+		opts.currentYearOverride = 2026;
+
+		const std::vector<std::string> files{"assets/icon.xml"};
+		const auto res = rightstamp::engine::runPipeline(cfg, history, opts, files);
+		REQUIRE(res.hasValue());
+		REQUIRE(res.value().skipped == 1);
+		REQUIRE(res.value().updated == 0);
+		REQUIRE(res.value().needsUpdate == 0);
+		REQUIRE(res.value().reports.size() == 1);
+		REQUIRE(res.value().reports[0].status == rightstamp::engine::FileStatus::SkippedLfsPointer);
+		REQUIRE(rightstamp::engine::skipReasonLabel(res.value().reports[0].status) == "git lfs pointer");
+		REQUIRE(dir.readFile("assets/icon.xml") == lfsPointer);
+	}
 }

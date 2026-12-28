@@ -461,3 +461,46 @@ Copyright (c) {{ creationYear }}{% if endYear > creationYear %}-{{ endYear }}{% 
 		REQUIRE(err.str().empty());
 	}
 }
+
+TEST_CASE("CLI skips un-smudged Git LFS pointer files in check and fix modes", "[app][e2e]") {
+	const TempGitRepo repo{"git_lfs_pointers"};
+
+	repo.writeFile("rightstamp.toml", R"toml(
+excludes = ["rightstamp.toml"]
+
+[[license]]
+name = "proprietary"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }} Example Ltd."
+
+[[style]]
+extensions = ["svg"]
+style = "html"
+)toml");
+
+	const std::string lfsPointer = "version https://git-lfs.github.com/spec/v1\n"
+	                               "oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\n"
+	                               "size 8192\n";
+	repo.writeFile("assets/logo.svg", lfsPointer);
+	repo.runGitOk({"add", "."});
+	repo.commitAt("init", "2026-01-10T12:00:00+00:00");
+
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 2> args{"check", "--verbose"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(out.str().find("skipped (git lfs pointer): assets/logo.svg") != std::string::npos);
+		REQUIRE(err.str().empty());
+	}
+
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 1> args{"fix"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(out.str().empty());
+		REQUIRE(err.str().empty());
+		REQUIRE(repo.readFile("assets/logo.svg") == lfsPointer);
+	}
+}

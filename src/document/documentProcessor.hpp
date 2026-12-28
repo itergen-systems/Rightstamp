@@ -33,6 +33,7 @@ enum class DocumentStatus : std::uint8_t {
 	Unchanged,
 	Updated,
 	SkippedBinary,
+	SkippedLfsPointer,
 	SkippedEmpty,
 	SkippedUnsupported,
 	SkippedForeignLicense,
