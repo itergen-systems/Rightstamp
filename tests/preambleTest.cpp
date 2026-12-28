@@ -20,6 +20,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <string_view>
 
+using rightstamp::document::isDockerfilePath;
+using rightstamp::document::PreambleOptions;
 using rightstamp::document::scanPreamble;
 
 TEST_CASE("scanPreamble detects single and stacked language preambles", "[document][preamble]") {
@@ -94,5 +96,90 @@ TEST_CASE("scanPreamble detects single and stacked language preambles", "[docume
 		REQUIRE(span.hasPreamble());
 		REQUIRE(goText.substr(span.startOffset, span.endOffset - span.startOffset) ==
 		    "//go:build linux && amd64\n// +build linux,amd64");
+	}
+}
+
+TEST_CASE("isDockerfilePath identifies Dockerfile and Containerfile naming conventions", "[document][preamble]") {
+	REQUIRE(isDockerfilePath("Dockerfile"));
+	REQUIRE(isDockerfilePath("docker/Dockerfile"));
+	REQUIRE(isDockerfilePath("docker\\Dockerfile"));
+	REQUIRE(isDockerfilePath("Containerfile"));
+	REQUIRE(isDockerfilePath("app.dockerfile"));
+	REQUIRE(isDockerfilePath("ci/Build.DOCKERFILE"));
+	REQUIRE(isDockerfilePath("app.containerfile"));
+	REQUIRE(isDockerfilePath("Dockerfile.prod"));
+	REQUIRE(isDockerfilePath("docker/Dockerfile.dev"));
+	REQUIRE(isDockerfilePath("Containerfile.alpine"));
+
+	REQUIRE_FALSE(isDockerfilePath(""));
+	REQUIRE_FALSE(isDockerfilePath("main.py"));
+	REQUIRE_FALSE(isDockerfilePath("Makefile"));
+	REQUIRE_FALSE(isDockerfilePath("Dockerfile/main.py"));
+	REQUIRE_FALSE(isDockerfilePath("Dockerfile."));
+	REQUIRE_FALSE(isDockerfilePath(".dockerfile"));
+	REQUIRE_FALSE(isDockerfilePath("my-dockerfile"));
+}
+
+TEST_CASE("scanPreamble handles BuildKit Docker parser directives when enabled", "[document][preamble]") {
+	const PreambleOptions dockerOpts{.dockerDirectives = true};
+
+	SECTION("single and stacked directives including case-insensitivity and spaces around =") {
+		constexpr std::string_view single = "# syntax=docker/dockerfile:1\nFROM alpine\n";
+		const auto singleSpan = scanPreamble(single, 0, dockerOpts);
+		REQUIRE(singleSpan.hasPreamble());
+		REQUIRE(single.substr(singleSpan.startOffset, singleSpan.endOffset - singleSpan.startOffset) ==
+		    "# syntax=docker/dockerfile:1");
+
+		constexpr std::string_view stacked = "#   SYNTAX = docker/dockerfile:1\r\n"
+		                                     "#escape=`\r\n"
+		                                     "# check=skip=FromAsCasing\r\n"
+		                                     "FROM alpine\r\n";
+		const auto stackedSpan = scanPreamble(stacked, 0, dockerOpts);
+		REQUIRE(stackedSpan.hasPreamble());
+		REQUIRE(stacked.substr(stackedSpan.startOffset, stackedSpan.endOffset - stackedSpan.startOffset) ==
+		    "#   SYNTAX = docker/dockerfile:1\r\n"
+		    "#escape=`\r\n"
+		    "# check=skip=FromAsCasing");
+	}
+
+	SECTION("ignored when dockerDirectives option is disabled") {
+		constexpr std::string_view text = "# syntax=docker/dockerfile:1\nprint('hi')\n";
+		REQUIRE_FALSE(scanPreamble(text).hasPreamble());
+	}
+
+	SECTION("enforces BuildKit rules: blank lines, comments, duplicates, leading spaces, and invalid syntax") {
+		// Blank line before directive -> not a directive
+		REQUIRE_FALSE(scanPreamble("\n# syntax=docker/dockerfile:1\nFROM alpine\n", 0, dockerOpts).hasPreamble());
+
+		// Regular comment before directive -> not a directive
+		REQUIRE_FALSE(scanPreamble("# regular comment\n# syntax=docker/dockerfile:1\nFROM alpine\n", 0, dockerOpts)
+		        .hasPreamble());
+
+		// Leading whitespace before '#' -> not a directive
+		REQUIRE_FALSE(scanPreamble("  # syntax=docker/dockerfile:1\nFROM alpine\n", 0, dockerOpts).hasPreamble());
+
+		// Header banner or empty value -> not a directive
+		REQUIRE_FALSE(scanPreamble("# === Example (Dockerfile) ===\nFROM alpine\n", 0, dockerOpts).hasPreamble());
+		REQUIRE_FALSE(scanPreamble("# syntax=\nFROM alpine\n", 0, dockerOpts).hasPreamble());
+		REQUIRE_FALSE(scanPreamble("# syntax=   \nFROM alpine\n", 0, dockerOpts).hasPreamble());
+
+		// Blank line between two directives stops scanning after the first
+		constexpr std::string_view gapBetween = "# syntax=docker/dockerfile:1\n"
+		                                        "\n"
+		                                        "# escape=`\n"
+		                                        "FROM alpine\n";
+		const auto gapSpan = scanPreamble(gapBetween, 0, dockerOpts);
+		REQUIRE(gapSpan.hasPreamble());
+		REQUIRE(gapBetween.substr(gapSpan.startOffset, gapSpan.endOffset - gapSpan.startOffset) ==
+		    "# syntax=docker/dockerfile:1");
+
+		// Duplicate directive name (case-insensitive) stops scanning after the first
+		constexpr std::string_view duplicate = "# syntax=docker/dockerfile:1\n"
+		                                       "# SYNTAX=docker/dockerfile:1.4\n"
+		                                       "FROM alpine\n";
+		const auto dupSpan = scanPreamble(duplicate, 0, dockerOpts);
+		REQUIRE(dupSpan.hasPreamble());
+		REQUIRE(duplicate.substr(dupSpan.startOffset, dupSpan.endOffset - dupSpan.startOffset) ==
+		    "# syntax=docker/dockerfile:1");
 	}
 }

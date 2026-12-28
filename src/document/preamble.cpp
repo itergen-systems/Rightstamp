@@ -22,13 +22,16 @@
 #include <cstddef>
 #include <optional>
 #include <re2/re2.h>
+#include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace rightstamp::document {
 
 namespace {
 
-bool istartsWithAscii(std::string_view text, std::string_view prefix) {
+bool istartsWithAscii(std::string_view text, std::string_view prefix) noexcept {
 	if (text.size() < prefix.size()) {
 		return false;
 	}
@@ -40,6 +43,10 @@ bool istartsWithAscii(std::string_view text, std::string_view prefix) {
 		}
 	}
 	return true;
+}
+
+bool iequalsAscii(std::string_view lhs, std::string_view rhs) noexcept {
+	return lhs.size() == rhs.size() && istartsWithAscii(lhs, rhs);
 }
 
 bool isHorizontalSpace(char ch) {
@@ -144,12 +151,106 @@ std::optional<std::size_t> matchDelimitedTag(std::string_view text, std::size_t 
 	return tagEnd;
 }
 
+std::optional<std::string> parseDockerDirectiveKey(std::string_view line) {
+	if (line.empty() || line[0] != '#') {
+		return std::nullopt;
+	}
+
+	std::size_t pos = 1;
+	while (pos < line.size() && isHorizontalSpace(line[pos])) {
+		++pos;
+	}
+
+	if (pos >= line.size() || std::isalpha(static_cast<unsigned char>(line[pos])) == 0) {
+		return std::nullopt;
+	}
+
+	const std::size_t keyStart = pos;
+	++pos;
+	while (pos < line.size() && std::isalnum(static_cast<unsigned char>(line[pos])) != 0) {
+		++pos;
+	}
+	const std::string_view rawKey = line.substr(keyStart, pos - keyStart);
+
+	while (pos < line.size() && isHorizontalSpace(line[pos])) {
+		++pos;
+	}
+	if (pos >= line.size() || line[pos] != '=') {
+		return std::nullopt;
+	}
+	++pos;
+
+	if (isBlankLine(line.substr(pos))) {
+		return std::nullopt;
+	}
+
+	std::string loweredKey;
+	loweredKey.reserve(rawKey.size());
+	for (const char ch : rawKey) {
+		loweredKey.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+	}
+	return loweredKey;
+}
+
+PreambleSpan scanDockerDirectives(std::string_view text, std::size_t startOffset) {
+	PreambleSpan span{.startOffset = startOffset, .endOffset = startOffset};
+	std::vector<std::string> seenKeys;
+	std::size_t pos = startOffset;
+
+	while (pos < text.size()) {
+		const LineSlice line = readLineAt(text, pos);
+		auto key = parseDockerDirectiveKey(line.content);
+		if (!key.has_value()) {
+			break;
+		}
+		if (std::ranges::find(seenKeys, *key) != seenKeys.end()) {
+			break;
+		}
+		seenKeys.push_back(std::move(*key));
+		span.endOffset = line.contentEnd;
+		pos = line.nextLineStart;
+	}
+
+	return span;
+}
+
 } // namespace
 
-PreambleSpan scanPreamble(std::string_view text, std::size_t startOffset) {
+bool isDockerfilePath(std::string_view repoRelativePath) noexcept {
+	const std::size_t slashPos = repoRelativePath.find_last_of("/\\");
+	const std::string_view basename =
+	    (slashPos == std::string_view::npos) ? repoRelativePath : repoRelativePath.substr(slashPos + 1);
+	if (basename.empty()) {
+		return false;
+	}
+
+	if (iequalsAscii(basename, "dockerfile") || iequalsAscii(basename, "containerfile")) {
+		return true;
+	}
+	if ((istartsWithAscii(basename, "dockerfile.") && basename.size() > 11) ||
+	    (istartsWithAscii(basename, "containerfile.") && basename.size() > 14)) {
+		return true;
+	}
+
+	const std::size_t dotPos = basename.rfind('.');
+	if (dotPos != std::string_view::npos && dotPos > 0 && dotPos + 1 < basename.size()) {
+		const std::string_view ext = basename.substr(dotPos + 1);
+		if (iequalsAscii(ext, "dockerfile") || iequalsAscii(ext, "containerfile")) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+PreambleSpan scanPreamble(std::string_view text, std::size_t startOffset, PreambleOptions options) {
 	PreambleSpan span{.startOffset = startOffset, .endOffset = startOffset};
 	if (startOffset >= text.size()) {
 		return span;
+	}
+
+	if (options.dockerDirectives) {
+		return scanDockerDirectives(text, startOffset);
 	}
 
 	std::size_t pos = startOffset;

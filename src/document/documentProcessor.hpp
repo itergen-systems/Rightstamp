@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include "document/preamble.hpp"
 #include "style/styleRegistry.hpp"
 #include "util/regexPattern.hpp"
 
@@ -42,6 +43,7 @@ struct ProcessRequest {
 	std::optional<style::ResolvedStyle> resolvedStyle;
 	std::string_view renderedHeader;
 	std::span<const util::RegexPattern> replaces;
+	PreambleOptions preambleOptions = {};
 };
 
 struct DocumentResult {
@@ -52,8 +54,8 @@ struct DocumentResult {
 /// Extracts the comment-stripped text of the leading comment block (after BOM and
 /// preambles) matching any style in acceptedStyles, or std::nullopt if none exists
 /// (or if the content is binary or whitespace-only).
-[[nodiscard]] std::optional<std::string> extractOriginalComment(
-    std::string_view content, std::span<const style::CommentStyle> acceptedStyles);
+[[nodiscard]] std::optional<std::string> extractOriginalComment(std::string_view content,
+    std::span<const style::CommentStyle> acceptedStyles, PreambleOptions preambleOptions = {});
 
 /// Processes a single file's in-memory text: preserves BOM/line endings and preambles,
 /// detects and replaces outdated/legacy headers, leaves third-party licences untouched,

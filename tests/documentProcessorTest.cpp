@@ -149,6 +149,54 @@ TEST_CASE("processDocument inserts headers cleanly and is strictly idempotent", 
 		const auto second = processDocument(ProcessRequest{first.content, cFamilyStyle(), header, {}});
 		REQUIRE(second.status == DocumentStatus::Unchanged);
 	}
+
+	SECTION("inserts header after Docker parser directives and updates existing Dockerfile headers in place") {
+		const rightstamp::document::PreambleOptions dockerOpts{.dockerDirectives = true};
+		constexpr std::string_view exampleHeader = "Copyright (c) 2023-2026 Example Ltd.";
+
+		constexpr std::string_view bareDockerfile = "# syntax=docker/dockerfile:1\nFROM alpine\n";
+		const auto first = processDocument(ProcessRequest{bareDockerfile, hashStyle(), exampleHeader, {}, dockerOpts});
+		REQUIRE(first.status == DocumentStatus::Updated);
+		REQUIRE(first.content ==
+		    "# syntax=docker/dockerfile:1\n"
+		    "\n"
+		    "# Copyright (c) 2023-2026 Example Ltd.\n"
+		    "\n"
+		    "FROM alpine\n");
+
+		const auto second = processDocument(ProcessRequest{first.content, hashStyle(), exampleHeader, {}, dockerOpts});
+		REQUIRE(second.status == DocumentStatus::Unchanged);
+
+		// Existing headed Dockerfile directly under the directive must be recognised as outdated,
+		// not skipped as a foreign licence.
+		constexpr std::string_view outdatedDockerfile = "# syntax=docker/dockerfile:1\n"
+		                                                "# Copyright (c) 2023-2025 Example Ltd.\n"
+		                                                "\n"
+		                                                "FROM alpine\n";
+		const auto updated =
+		    processDocument(ProcessRequest{outdatedDockerfile, hashStyle(), exampleHeader, {}, dockerOpts});
+		REQUIRE(updated.status == DocumentStatus::Updated);
+		REQUIRE(updated.content ==
+		    "# syntax=docker/dockerfile:1\n"
+		    "\n"
+		    "# Copyright (c) 2023-2026 Example Ltd.\n"
+		    "\n"
+		    "FROM alpine\n");
+
+		// UTF-8 BOM + CRLF Dockerfile
+		const std::string bomCrlf = "\xEF\xBB\xBF"
+		                            "# syntax=docker/dockerfile:1\r\n"
+		                            "FROM alpine\r\n";
+		const auto bomRes = processDocument(ProcessRequest{bomCrlf, hashStyle(), exampleHeader, {}, dockerOpts});
+		REQUIRE(bomRes.status == DocumentStatus::Updated);
+		REQUIRE(bomRes.content ==
+		    "\xEF\xBB\xBF"
+		    "# syntax=docker/dockerfile:1\r\n"
+		    "\r\n"
+		    "# Copyright (c) 2023-2026 Example Ltd.\r\n"
+		    "\r\n"
+		    "FROM alpine\r\n");
+	}
 }
 
 TEST_CASE("processDocument updates outdated years and replaces legacy headers", "[document][processor]") {
@@ -315,6 +363,19 @@ TEST_CASE("extractOriginalComment extracts leading comment after BOM and preambl
 		const auto comment = rightstamp::document::extractOriginalComment(php, style.accept);
 		REQUIRE(comment.has_value());
 		REQUIRE(*comment == "Copyright (c) 2018-2024 Acme.");
+	}
+
+	SECTION("extracts stripped text after Docker parser directives when enabled") {
+		const auto hash = hashStyle();
+		const rightstamp::document::PreambleOptions dockerOpts{.dockerDirectives = true};
+		constexpr std::string_view dockerfile = "# syntax=docker/dockerfile:1\n"
+		                                        "\n"
+		                                        "# Copyright (c) 2021-2024 Example Ltd.\n"
+		                                        "\n"
+		                                        "FROM alpine\n";
+		const auto comment = rightstamp::document::extractOriginalComment(dockerfile, hash.accept, dockerOpts);
+		REQUIRE(comment.has_value());
+		REQUIRE(*comment == "Copyright (c) 2021-2024 Example Ltd.");
 	}
 
 	SECTION("returns nullopt when no leading comment exists or content is binary/empty") {

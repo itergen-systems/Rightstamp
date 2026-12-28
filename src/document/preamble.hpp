@@ -31,11 +31,21 @@ struct PreambleSpan {
 	}
 };
 
+struct PreambleOptions {
+	bool dockerDirectives = false;
+};
+
+/// Returns true if repoRelativePath is named like a Dockerfile or Containerfile
+/// (`Dockerfile`, `Containerfile`, `*.dockerfile`, `*.containerfile`, `Dockerfile.*`, `Containerfile.*`).
+[[nodiscard]] bool isDockerfilePath(std::string_view repoRelativePath) noexcept;
+
 /// Scans consecutive leading file preambles starting at startOffset (typically 0, or 3
 /// after a UTF-8 BOM). Supports shebangs (`#!`), `<?php`, `<?xml ... ?>`, `<!DOCTYPE ...>`,
-/// PEP 263 Python encoding comments, and Go `//go:build` / `// +build` constraints.
+/// PEP 263 Python encoding comments, Go `//go:build` / `// +build` constraints, and
+/// (when `options.dockerDirectives` is true) leading BuildKit Docker parser directives.
 /// Returns endOffset pointing immediately after the last byte of the last preamble line
 /// (excluding its trailing newline).
-[[nodiscard]] PreambleSpan scanPreamble(std::string_view text, std::size_t startOffset = 0);
+[[nodiscard]] PreambleSpan scanPreamble(
+    std::string_view text, std::size_t startOffset = 0, PreambleOptions options = {});
 
 } // namespace rightstamp::document

@@ -179,7 +179,7 @@ std::string assembleDocument(bool hasBom, std::string_view preambleText, std::st
 } // namespace
 
 std::optional<std::string> extractOriginalComment(
-    std::string_view content, std::span<const style::CommentStyle> acceptedStyles) {
+    std::string_view content, std::span<const style::CommentStyle> acceptedStyles, PreambleOptions preambleOptions) {
 	if (isBinaryContent(content) || acceptedStyles.empty()) {
 		return std::nullopt;
 	}
@@ -190,7 +190,7 @@ std::optional<std::string> extractOriginalComment(
 		return std::nullopt;
 	}
 
-	const PreambleSpan preamble = scanPreamble(content, bomOffset);
+	const PreambleSpan preamble = scanPreamble(content, bomOffset, preambleOptions);
 	const std::size_t afterPreamble =
 	    preamble.hasPreamble() ? skipOneLineEnding(content, preamble.endOffset) : bomOffset;
 	const std::size_t firstContentOffset = skipLeadingBlankLines(content, afterPreamble);
@@ -221,7 +221,7 @@ DocumentResult processDocument(const ProcessRequest& request) {
 	}
 
 	const std::string_view lineEnding = detectLineEnding(content.substr(bomOffset));
-	const PreambleSpan preamble = scanPreamble(content, bomOffset);
+	const PreambleSpan preamble = scanPreamble(content, bomOffset, request.preambleOptions);
 	const std::string_view preambleText = preamble.hasPreamble()
 	    ? content.substr(preamble.startOffset, preamble.endOffset - preamble.startOffset)
 	    : std::string_view{};
