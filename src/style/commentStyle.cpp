@@ -295,11 +295,22 @@ std::string CommentStyle::format(std::string_view headerText, std::string_view l
 		return out;
 	}
 
-	for (std::size_t i = 0; i < lines.size(); ++i) {
-		if (i > 0) {
+	bool wroteLine = false;
+	const auto beginLine = [&]() {
+		if (wroteLine) {
 			out.append(lineEnding);
 		}
-		const std::string_view trimmed = trimRightHorizontal(lines[i]);
+		wroteLine = true;
+	};
+
+	if (padTop) {
+		beginLine();
+		out.append(blankLinePrefix);
+	}
+
+	for (const std::string_view contentLine : lines) {
+		beginLine();
+		const std::string_view trimmed = trimRightHorizontal(contentLine);
 		if (trimmed.empty()) {
 			out.append(blankLinePrefix);
 		} else {
@@ -307,6 +318,12 @@ std::string CommentStyle::format(std::string_view headerText, std::string_view l
 			out.append(trimmed);
 		}
 	}
+
+	if (padBottom) {
+		beginLine();
+		out.append(blankLinePrefix);
+	}
+
 	return out;
 }
 

@@ -61,6 +61,32 @@ TEST_CASE("CommentStyle formats block and line styles without trailing spaces on
 		    "  Line 2\n"
 		    "-->");
 	}
+
+	SECTION("line styles emit bare prefix lines above and/or below when padTop/padBottom are set") {
+		const CommentStyle hashClosed{
+		    .name = "hash_closed", .open = "", .line = "# ", .close = "", .padTop = false, .padBottom = true};
+		REQUIRE_FALSE(hashClosed.isBlock());
+		REQUIRE(hashClosed.format("Line 1\n\nLine 2\n\n") ==
+		    "# Line 1\n"
+		    "#\n"
+		    "# Line 2\n"
+		    "#");
+
+		const CommentStyle hashTop{
+		    .name = "hash_top", .open = "", .line = "# ", .close = "", .padTop = true, .padBottom = false};
+		REQUIRE(hashTop.format("Line 1") ==
+		    "#\n"
+		    "# Line 1");
+
+		const CommentStyle hashFramed{
+		    .name = "hash_framed", .open = "", .line = "# ", .close = "", .padTop = true, .padBottom = true};
+		REQUIRE(hashFramed.format("Line 1\n\nLine 2\n", "\r\n") ==
+		    "#\r\n"
+		    "# Line 1\r\n"
+		    "#\r\n"
+		    "# Line 2\r\n"
+		    "#");
+	}
 }
 
 TEST_CASE("extractLeadingComment handles block openers, JetBrains banners, and line blocks", "[style]") {
@@ -118,6 +144,28 @@ TEST_CASE("extractLeadingComment handles block openers, JetBrains banners, and l
 
 		REQUIRE_FALSE(extractLeadingComment("REMOVE something\n", 0, batStyles).has_value());
 	}
+
+	SECTION("framed line comments preserve rawText framing while trimming blank edges from strippedText") {
+		const std::vector<CommentStyle> hashStyles{
+		    CommentStyle{
+		        .name = "hash_framed", .open = "", .line = "# ", .close = "", .padTop = true, .padBottom = true},
+		};
+		constexpr std::string_view text = "#\n"
+		                                  "# === Example (pre-commit) ===\n"
+		                                  "# Copyright (c) 2026 Example Ltd.\n"
+		                                  "#\n"
+		                                  "\n"
+		                                  "set -e\n";
+		const auto extracted = extractLeadingComment(text, 0, hashStyles);
+		REQUIRE(extracted.has_value());
+		REQUIRE(extracted->styleName == "hash_framed");
+		REQUIRE(extracted->rawText ==
+		    "#\n"
+		    "# === Example (pre-commit) ===\n"
+		    "# Copyright (c) 2026 Example Ltd.\n"
+		    "#");
+		REQUIRE(extracted->strippedText == "=== Example (pre-commit) ===\nCopyright (c) 2026 Example Ltd.");
+	}
 }
 
 TEST_CASE("StyleRegistry resolves built-in defaults, user overrides, and unsupported files", "[style]") {
@@ -171,6 +219,30 @@ TEST_CASE("StyleRegistry resolves built-in defaults, user overrides, and unsuppo
 		REQUIRE_FALSE(registry.resolveForPath("Cargo.lock").has_value());
 		REQUIRE_FALSE(registry.resolveForPath(".gitignore").has_value());
 		REQUIRE_FALSE(registry.resolveForPath("notes.unknownext").has_value());
+	}
+
+	SECTION("defaultPreambleBlankLines is inherited and overridable per rule, and built-in styles can be overridden") {
+		auto customRegistry = StyleRegistry::withDefaults(0);
+		customRegistry.registerCustomStyle(
+		    CommentStyle{.name = "hash", .open = "", .line = "# ", .close = "", .padTop = false, .padBottom = true});
+		const std::vector<std::string> goExts{"go"};
+		customRegistry.addRule(goExts, {}, "slashstar", {"slashstar", "doubleslash"}, 1);
+		const std::vector<std::string> phpExts{"php"};
+		customRegistry.addRule(phpExts, {}, "slashstar", {});
+
+		const auto py = customRegistry.resolveForPath("app/main.py");
+		REQUIRE(py.has_value());
+		REQUIRE(py->preambleBlankLines == 0);
+		REQUIRE(py->primary.padBottom);
+		REQUIRE_FALSE(py->primary.padTop);
+
+		const auto php = customRegistry.resolveForPath("src/Index.php");
+		REQUIRE(php.has_value());
+		REQUIRE(php->preambleBlankLines == 0);
+
+		const auto goFile = customRegistry.resolveForPath("cmd/main.go");
+		REQUIRE(goFile.has_value());
+		REQUIRE(goFile->preambleBlankLines == 1);
 	}
 }
 

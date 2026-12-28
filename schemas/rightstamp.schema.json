@@ -17,6 +17,13 @@
         "0.2.0"
       ]
     },
+    "preamble_blank_lines": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1,
+      "default": 1,
+      "description": "Number of blank lines between a file preamble (e.g. '<?php', '<?xml ...?>', '#!', Docker parser directives) and the copyright header (0 or 1)."
+    },
     "excludes": {
       "type": "array",
       "description": "Global exclusion patterns (globs or 'regex:' RE2 patterns) evaluated before all [[license]] rules.",
@@ -133,7 +140,7 @@
     },
     "commentStyleDefinition": {
       "type": "object",
-      "description": "Custom comment style definition. Must provide either a non-empty 'line' prefix or both non-empty 'open' and 'close' delimiters.",
+      "description": "Custom comment style definition. Must provide either a non-empty 'line' prefix (line style) or both non-empty 'open' and 'close' delimiters (block style).",
       "additionalProperties": false,
       "properties": {
         "open": {
@@ -147,6 +154,16 @@
         "close": {
           "type": "string",
           "description": "Closing delimiter for block comments (e.g. ' */' or ' *)')."
+        },
+        "pad_top": {
+          "type": "boolean",
+          "default": false,
+          "description": "For line comment styles only: emit a bare (right-trimmed) prefix line above the header."
+        },
+        "pad_bottom": {
+          "type": "boolean",
+          "default": false,
+          "description": "For line comment styles only: emit a bare (right-trimmed) prefix line below the header."
         }
       },
       "anyOf": [
@@ -157,8 +174,35 @@
           "properties": {
             "line": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "pattern": "\\S"
             }
+          },
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "open"
+                ],
+                "properties": {
+                  "open": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              {
+                "required": [
+                  "close"
+                ],
+                "properties": {
+                  "close": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            ]
           }
         },
         {
@@ -175,6 +219,20 @@
               "type": "string",
               "minLength": 1
             }
+          },
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "pad_top"
+                ]
+              },
+              {
+                "required": [
+                  "pad_bottom"
+                ]
+              }
+            ]
           }
         }
       ]
@@ -287,6 +345,12 @@
           "items": {
             "$ref": "#/definitions/styleName"
           }
+        },
+        "preamble_blank_lines": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Override top-level 'preamble_blank_lines' for files matched by this [[style]] rule (0 or 1)."
         }
       },
       "anyOf": [

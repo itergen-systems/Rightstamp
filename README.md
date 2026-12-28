@@ -117,7 +117,8 @@ validation in JetBrains IDEs and VS Code):
 
 ```toml
 #:schema https://github.com/itergen-systems/Rightstamp/releases/latest/download/rightstamp.schema.json
-min_version = "0.1.0"
+min_version = "0.1.6"
+preamble_blank_lines = 1 # set to 0 for no blank line after <?php, <?xml, #!, or Docker directives
 excludes = ["vendor/**", "node_modules/**", "rightstamp.toml"]
 
 [git]
@@ -125,7 +126,12 @@ follow_renames = true
 respect_gitignore = true
 
 [props]
-owner = "Itergen Systems Ltd."
+owner = "Example Ltd."
+
+[comment_styles.hash_framed]
+line = "# "
+pad_top = true
+pad_bottom = true
 
 [[license]]
 name = "oss-lib"
@@ -149,6 +155,12 @@ replaces = ['(?i)copyright \(c\) \d{4}(-\d{4})? Legacy Corp']
 extensions = ["php", "js", "ts"]
 style = "slashstar"
 accept = ["slashstar", "javadoc", "doubleslash"]
+preamble_blank_lines = 0
+
+[[style]]
+extensions = ["sh"]
+style = "hash_framed"
+accept = ["hash_framed", "hash"]
 ```
 
 ## CLI Usage

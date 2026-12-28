@@ -30,6 +30,8 @@ struct CommentStyle {
 	std::string open;
 	std::string line;
 	std::string close;
+	bool padTop = false;
+	bool padBottom = false;
 
 	[[nodiscard]] bool isBlock() const noexcept {
 		return !open.empty() && !close.empty();
@@ -37,6 +39,7 @@ struct CommentStyle {
 
 	/// Formats plain header text into this comment style using the given line ending.
 	/// Block styles always render multi-line. Blank content lines omit trailing spaces.
+	/// Line styles emit a bare (right-trimmed) prefix line above/below when padTop/padBottom are set.
 	[[nodiscard]] std::string format(std::string_view headerText, std::string_view lineEnding = "\n") const;
 
 	/// Returns a description of the problem when headerText cannot be written safely in this

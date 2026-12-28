@@ -418,3 +418,158 @@ TEST_CASE("extractOriginalComment extracts leading comment after BOM and preambl
 		REQUIRE_FALSE(rightstamp::document::extractOriginalComment(bin, style.accept).has_value());
 	}
 }
+
+TEST_CASE("processDocument handles configurable preambleBlankLines and framed line styles consistently",
+    "[document][processor]") {
+	constexpr std::string_view header = "=== Example Project (File) ===\n\nCopyright (c) 2024-2026 Example Ltd.";
+
+	SECTION("preambleBlankLines = 0 places header directly under preamble and normalises gap-only differences") {
+		ResolvedStyle phpTight = cFamilyStyle();
+		phpTight.preambleBlankLines = 0;
+
+		constexpr std::string_view exactPhp = "<?php\n"
+		                                      "/*\n"
+		                                      " * === Example Project (File) ===\n"
+		                                      " *\n"
+		                                      " * Copyright (c) 2024-2026 Example Ltd.\n"
+		                                      " */\n"
+		                                      "\n"
+		                                      "namespace App;\n";
+		REQUIRE(processDocument(ProcessRequest{exactPhp, phpTight, header, {}}).status == DocumentStatus::Unchanged);
+
+		// Differs only by having 1 blank line after <?php -> classified as Updated and normalised to 0.
+		constexpr std::string_view gappedPhp = "<?php\n"
+		                                       "\n"
+		                                       "/*\n"
+		                                       " * === Example Project (File) ===\n"
+		                                       " *\n"
+		                                       " * Copyright (c) 2024-2026 Example Ltd.\n"
+		                                       " */\n"
+		                                       "\n"
+		                                       "namespace App;\n";
+		const auto normToZero = processDocument(ProcessRequest{gappedPhp, phpTight, header, {}});
+		REQUIRE(normToZero.status == DocumentStatus::Updated);
+		REQUIRE(normToZero.content == exactPhp);
+		REQUIRE(processDocument(ProcessRequest{normToZero.content, phpTight, header, {}}).status ==
+		    DocumentStatus::Unchanged);
+
+		// Conversely, with default preambleBlankLines = 1, 0 blank lines is normalised to 1.
+		const auto normToOne = processDocument(ProcessRequest{exactPhp, cFamilyStyle(), header, {}});
+		REQUIRE(normToOne.status == DocumentStatus::Updated);
+		REQUIRE(normToOne.content == gappedPhp);
+
+		// UTF-8 BOM + CRLF with preambleBlankLines = 0
+		const std::string bomCrlf = "\xEF\xBB\xBF"
+		                            "<?php\r\n"
+		                            "namespace App;\r\n";
+		const auto bomRes = processDocument(ProcessRequest{bomCrlf, phpTight, header, {}});
+		REQUIRE(bomRes.status == DocumentStatus::Updated);
+		REQUIRE(bomRes.content ==
+		    "\xEF\xBB\xBF"
+		    "<?php\r\n"
+		    "/*\r\n"
+		    " * === Example Project (File) ===\r\n"
+		    " *\r\n"
+		    " * Copyright (c) 2024-2026 Example Ltd.\r\n"
+		    " */\r\n"
+		    "\r\n"
+		    "namespace App;\r\n");
+		REQUIRE(
+		    processDocument(ProcessRequest{bomRes.content, phpTight, header, {}}).status == DocumentStatus::Unchanged);
+	}
+
+	SECTION("framed line styles classify missing/extra bare prefix lines as outdated and preserve ordinary comments") {
+		const CommentStyle hashClosed{
+		    .name = "hash_closed", .open = "", .line = "# ", .close = "", .padTop = false, .padBottom = true};
+		const CommentStyle hashFramed{
+		    .name = "hash_framed", .open = "", .line = "# ", .close = "", .padTop = true, .padBottom = true};
+		const CommentStyle hashPlain{.name = "hash", .open = "", .line = "# ", .close = ""};
+
+		// Intentionally put plain "hash" before "hash_closed" in accept to ensure exact matches still stay Unchanged.
+		const ResolvedStyle closedStyle{
+		    .primary = hashClosed, .accept = {hashPlain, hashClosed}, .preambleBlankLines = 0};
+		const ResolvedStyle framedStyle{
+		    .primary = hashFramed, .accept = {hashFramed, hashPlain}, .preambleBlankLines = 0};
+
+		constexpr std::string_view exactClosed = "# === Example Project (File) ===\n"
+		                                         "#\n"
+		                                         "# Copyright (c) 2024-2026 Example Ltd.\n"
+		                                         "#\n"
+		                                         "\n"
+		                                         "import os\n";
+		REQUIRE(
+		    processDocument(ProcessRequest{exactClosed, closedStyle, header, {}}).status == DocumentStatus::Unchanged);
+
+		// Missing closing '#' line -> Updated and normalised
+		constexpr std::string_view missingClose = "# === Example Project (File) ===\n"
+		                                          "#\n"
+		                                          "# Copyright (c) 2024-2026 Example Ltd.\n"
+		                                          "\n"
+		                                          "import os\n";
+		const auto fixedClose = processDocument(ProcessRequest{missingClose, closedStyle, header, {}});
+		REQUIRE(fixedClose.status == DocumentStatus::Updated);
+		REQUIRE(fixedClose.content == exactClosed);
+
+		// Extra opening '#' line when only padBottom is wanted -> Updated and normalised
+		constexpr std::string_view extraOpen = "#\n"
+		                                       "# === Example Project (File) ===\n"
+		                                       "#\n"
+		                                       "# Copyright (c) 2024-2026 Example Ltd.\n"
+		                                       "#\n"
+		                                       "\n"
+		                                       "import os\n";
+		const auto strippedOpen = processDocument(ProcessRequest{extraOpen, closedStyle, header, {}});
+		REQUIRE(strippedOpen.status == DocumentStatus::Updated);
+		REQUIRE(strippedOpen.content == exactClosed);
+
+		// Shell script with shebang + ordinary comment gets framed header directly under shebang
+		constexpr std::string_view scriptWithComment = "#!/bin/sh\n"
+		                                               "# Run checks\n"
+		                                               "set -e\n";
+		const auto stampedScript = processDocument(ProcessRequest{scriptWithComment, framedStyle, header, {}});
+		REQUIRE(stampedScript.status == DocumentStatus::Updated);
+		REQUIRE(stampedScript.content ==
+		    "#!/bin/sh\n"
+		    "#\n"
+		    "# === Example Project (File) ===\n"
+		    "#\n"
+		    "# Copyright (c) 2024-2026 Example Ltd.\n"
+		    "#\n"
+		    "\n"
+		    "# Run checks\n"
+		    "set -e\n");
+		REQUIRE(processDocument(ProcessRequest{stampedScript.content, framedStyle, header, {}}).status ==
+		    DocumentStatus::Unchanged);
+	}
+
+	SECTION("replaces JetBrains legacy notice under <?php with preambleBlankLines = 0 and CRLF") {
+		auto pattern = RegexPattern::compile(R"((?i)copyright \(c\) \d{4}(-\d{4})? Legacy Corp)");
+		REQUIRE(pattern.hasValue());
+		const std::vector<RegexPattern> replaces{pattern.value()};
+
+		ResolvedStyle phpTight = cFamilyStyle();
+		phpTight.preambleBlankLines = 0;
+
+		constexpr std::string_view legacyPhp = "<?php\r\n"
+		                                       "\r\n"
+		                                       "/**\r\n"
+		                                       " * Copyright (c) 2019-2022 Legacy Corp.\r\n"
+		                                       " * Old JetBrains notice.\r\n"
+		                                       " */\r\n"
+		                                       "\r\n"
+		                                       "namespace App;\r\n";
+		const auto res = processDocument(ProcessRequest{legacyPhp, phpTight, header, replaces});
+		REQUIRE(res.status == DocumentStatus::Updated);
+		REQUIRE(res.content ==
+		    "<?php\r\n"
+		    "/*\r\n"
+		    " * === Example Project (File) ===\r\n"
+		    " *\r\n"
+		    " * Copyright (c) 2024-2026 Example Ltd.\r\n"
+		    " */\r\n"
+		    "\r\n"
+		    "namespace App;\r\n");
+		REQUIRE(processDocument(ProcessRequest{res.content, phpTight, header, replaces}).status ==
+		    DocumentStatus::Unchanged);
+	}
+}

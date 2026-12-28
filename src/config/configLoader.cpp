@@ -291,23 +291,39 @@ void parseGitSection(const toml::table& table, GitConfig& git, std::vector<Diagn
 	}
 }
 
-std::optional<CommentStyleDefinition> parseSingleCommentStyle(const std::string& name, const toml::table& styleTable,
-    std::optional<std::size_t> tableLine, std::vector<Diagnostic>& diagnostics) {
-	const std::string section = "comment_styles." + name;
-	CommentStyleDefinition def;
-	def.name = name;
+std::optional<std::size_t> parsePreambleBlankLines(
+    const toml::node& node, const std::string& section, std::vector<Diagnostic>& diagnostics) {
+	const auto* intVal = node.as_integer();
+	if (intVal == nullptr) {
+		addDiagnostic(diagnostics, section, "preamble_blank_lines", nodeLine(node), "expected an integer (0 or 1)");
+		return std::nullopt;
+	}
+	const std::int64_t value = intVal->get();
+	if (value < 0 || value > 1) {
+		addDiagnostic(diagnostics, section, "preamble_blank_lines", nodeLine(node), "expected 0 or 1");
+		return std::nullopt;
+	}
+	return static_cast<std::size_t>(value);
+}
 
-	for (const auto& [fieldObj, fieldNode] : styleTable) {
-		const std::string_view field = fieldObj.str();
-		if (field != "open" && field != "line" && field != "close") {
-			addDiagnostic(
-			    diagnostics, section, std::string{field}, nodeLine(fieldNode), "unknown key in [" + section + "]");
-			continue;
-		}
+bool hasNonHorizontalSpace(std::string_view text) {
+	return std::ranges::any_of(text, [](char ch) { return ch != ' ' && ch != '\t'; });
+}
+
+struct CommentStylePadFlags {
+	bool hasPadTop = false;
+	std::optional<std::size_t> padTopLine;
+	bool hasPadBottom = false;
+	std::optional<std::size_t> padBottomLine;
+};
+
+void parseCommentStyleField(std::string_view field, const toml::node& fieldNode, const std::string& section,
+    CommentStyleDefinition& def, CommentStylePadFlags& padFlags, std::vector<Diagnostic>& diagnostics) {
+	if (field == "open" || field == "line" || field == "close") {
 		const auto* strVal = fieldNode.as_string();
 		if (strVal == nullptr) {
 			addDiagnostic(diagnostics, section, std::string{field}, nodeLine(fieldNode), "expected a string");
-			continue;
+			return;
 		}
 		if (field == "open") {
 			def.open = strVal->get();
@@ -316,10 +332,42 @@ std::optional<CommentStyleDefinition> parseSingleCommentStyle(const std::string&
 		} else {
 			def.close = strVal->get();
 		}
+		return;
+	}
+	if (field == "pad_top" || field == "pad_bottom") {
+		const auto* boolVal = fieldNode.as_boolean();
+		if (boolVal == nullptr) {
+			addDiagnostic(diagnostics, section, std::string{field}, nodeLine(fieldNode), "expected a boolean");
+			return;
+		}
+		if (field == "pad_top") {
+			def.padTop = boolVal->get();
+			padFlags.hasPadTop = true;
+			padFlags.padTopLine = nodeLine(fieldNode);
+		} else {
+			def.padBottom = boolVal->get();
+			padFlags.hasPadBottom = true;
+			padFlags.padBottomLine = nodeLine(fieldNode);
+		}
+		return;
+	}
+	addDiagnostic(diagnostics, section, std::string{field}, nodeLine(fieldNode), "unknown key in [" + section + "]");
+}
+
+std::optional<CommentStyleDefinition> parseSingleCommentStyle(const std::string& name, const toml::table& styleTable,
+    std::optional<std::size_t> tableLine, std::vector<Diagnostic>& diagnostics) {
+	const std::string section = "comment_styles." + name;
+	CommentStyleDefinition def;
+	def.name = name;
+	CommentStylePadFlags padFlags;
+
+	for (const auto& [fieldObj, fieldNode] : styleTable) {
+		parseCommentStyleField(fieldObj.str(), fieldNode, section, def, padFlags, diagnostics);
 	}
 
 	const bool hasLine = !def.line.empty();
 	const bool hasBlock = !def.open.empty() && !def.close.empty();
+	const bool hasAnyDelimiter = !def.open.empty() || !def.close.empty();
 	if (!hasLine && !hasBlock) {
 		addDiagnostic(diagnostics, section, "", tableLine,
 		    "comment style must define a non-empty 'line' prefix or both 'open' and 'close' delimiters");
@@ -328,6 +376,22 @@ std::optional<CommentStyleDefinition> parseSingleCommentStyle(const std::string&
 	if (def.open.empty() != def.close.empty()) {
 		addDiagnostic(diagnostics, section, "", tableLine,
 		    "'open' and 'close' delimiters must either both be set or both be omitted");
+		return std::nullopt;
+	}
+	if (!hasAnyDelimiter && !hasNonHorizontalSpace(def.line)) {
+		addDiagnostic(diagnostics, section, "line", tableLine,
+		    "'line' prefix must contain at least one non-whitespace character for a line comment style");
+		return std::nullopt;
+	}
+	if (hasAnyDelimiter && (padFlags.hasPadTop || padFlags.hasPadBottom)) {
+		if (padFlags.hasPadTop) {
+			addDiagnostic(diagnostics, section, "pad_top", padFlags.padTopLine,
+			    "only valid for line comment styles (cannot be combined with 'open'/'close')");
+		}
+		if (padFlags.hasPadBottom) {
+			addDiagnostic(diagnostics, section, "pad_bottom", padFlags.padBottomLine,
+			    "only valid for line comment styles (cannot be combined with 'open'/'close')");
+		}
 		return std::nullopt;
 	}
 
@@ -608,6 +672,8 @@ void parseStyleEntry(
 			}
 		} else if (key == "accept") {
 			parseStyleAccept(node, section, rule.accept, diagnostics);
+		} else if (key == "preamble_blank_lines") {
+			rule.preambleBlankLines = parsePreambleBlankLines(node, section, diagnostics);
 		} else {
 			addDiagnostic(diagnostics, section, std::string{key}, nodeLine(node), "unknown key in [[style]]");
 		}
@@ -668,6 +734,12 @@ void parseTopLevelEntry(std::string_view key, const toml::node& node,
     const std::optional<std::filesystem::path>& baseDir, Config& config, bool& hasLicenseArray,
     std::vector<Diagnostic>& diagnostics) {
 	if (key == "min_version") {
+		return;
+	}
+	if (key == "preamble_blank_lines") {
+		if (const auto parsed = parsePreambleBlankLines(node, "root", diagnostics); parsed.has_value()) {
+			config.preambleBlankLines = *parsed;
+		}
 		return;
 	}
 	if (key == "excludes") {

@@ -368,3 +368,152 @@ text = "Copyright {{ startYear | futureFilterThatDoesNotExist }}"
 		}
 	}
 }
+
+TEST_CASE("loadConfigFromString parses and validates preamble_blank_lines and line-style padding", "[config][loader]") {
+	SECTION("defaults match 0.1.3 when new layout keys are omitted") {
+		constexpr std::string_view minimal = R"toml(
+[[license]]
+name = "main"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }} Example Ltd."
+)toml";
+		const auto res = rightstamp::config::loadConfigFromString(minimal);
+		REQUIRE(res.hasValue());
+		REQUIRE(res.value().preambleBlankLines == 1);
+
+		const auto registry = rightstamp::config::buildStyleRegistry(res.value());
+		const auto php = registry.resolveForPath("src/Foo.php");
+		REQUIRE(php.has_value());
+		REQUIRE(php->preambleBlankLines == 1);
+		const auto py = registry.resolveForPath("main.py");
+		REQUIRE(py.has_value());
+		REQUIRE_FALSE(py->primary.padTop);
+		REQUIRE_FALSE(py->primary.padBottom);
+	}
+
+	SECTION("parses root preamble_blank_lines, per-style override, and pad_top/pad_bottom") {
+		constexpr std::string_view tomlText = R"toml(
+preamble_blank_lines = 0
+
+[comment_styles.hash]
+line = "# "
+pad_bottom = true
+
+[comment_styles.hash_framed]
+line = "# "
+pad_top = true
+pad_bottom = true
+
+[[license]]
+name = "main"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }} Example Ltd."
+
+[[style]]
+extensions = ["go"]
+style = "slashstar"
+preamble_blank_lines = 1
+
+[[style]]
+extensions = ["sh"]
+filenames = ["pre-commit"]
+style = "hash_framed"
+accept = ["hash_framed", "hash"]
+)toml";
+		const auto res = rightstamp::config::loadConfigFromString(tomlText);
+		REQUIRE(res.hasValue());
+		REQUIRE(res.value().preambleBlankLines == 0);
+		REQUIRE(res.value().commentStyles.at("hash").padBottom);
+		REQUIRE_FALSE(res.value().commentStyles.at("hash").padTop);
+		REQUIRE(res.value().commentStyles.at("hash_framed").padTop);
+		REQUIRE(res.value().commentStyles.at("hash_framed").padBottom);
+		REQUIRE(res.value().styles[0].preambleBlankLines == 1);
+		REQUIRE_FALSE(res.value().styles[1].preambleBlankLines.has_value());
+
+		const auto registry = rightstamp::config::buildStyleRegistry(res.value());
+		REQUIRE(registry.resolveForPath("src/Foo.php")->preambleBlankLines == 0);
+		REQUIRE(registry.resolveForPath("cmd/main.go")->preambleBlankLines == 1);
+		const auto hook = registry.resolveForPath(".githooks/pre-commit");
+		REQUIRE(hook.has_value());
+		REQUIRE(hook->preambleBlankLines == 0);
+		REQUIRE(hook->primary.padTop);
+		REQUIRE(hook->primary.padBottom);
+	}
+
+	SECTION(
+	    "rejects invalid preamble_blank_lines, non-boolean padding, block padding, and whitespace-only line styles") {
+		constexpr std::string_view badToml = R"toml(
+preamble_blank_lines = 2
+
+[comment_styles.bad_block]
+open = "/*"
+line = " * "
+close = " */"
+pad_top = true
+pad_bottom = false
+
+[comment_styles.bad_types]
+line = "# "
+pad_top = "#"
+pad_bottom = 1
+
+[comment_styles.blank_line_style]
+line = "   "
+
+[[license]]
+name = "main"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }} Example Ltd."
+
+[[style]]
+extensions = ["php"]
+style = "slashstar"
+preamble_blank_lines = -1
+
+[[style]]
+extensions = ["xml"]
+style = "html"
+preamble_blank_lines = "0"
+)toml";
+
+		const auto res = rightstamp::config::loadConfigFromString(badToml);
+		REQUIRE_FALSE(res.hasValue());
+		const auto& diags = res.error();
+
+		const auto hasDiag = [&](std::string_view section, std::string_view key) {
+			return std::any_of(diags.begin(), diags.end(),
+			    [&](const rightstamp::config::Diagnostic& d) { return d.section == section && d.key == key; });
+		};
+
+		REQUIRE(hasDiag("root", "preamble_blank_lines"));
+		REQUIRE(hasDiag("comment_styles.bad_block", "pad_top"));
+		REQUIRE(hasDiag("comment_styles.bad_block", "pad_bottom"));
+		REQUIRE(hasDiag("comment_styles.bad_types", "pad_top"));
+		REQUIRE(hasDiag("comment_styles.bad_types", "pad_bottom"));
+		REQUIRE(hasDiag("comment_styles.blank_line_style", "line"));
+		REQUIRE(hasDiag("style[0]", "preamble_blank_lines"));
+		REQUIRE(hasDiag("style[1]", "preamble_blank_lines"));
+	}
+
+	SECTION("older binary short-circuits on min_version before rejecting new layout keys") {
+		constexpr std::string_view tomlText = R"toml(
+min_version = "0.1.6"
+preamble_blank_lines = 0
+
+[comment_styles.hash_closed]
+line = "# "
+pad_bottom = true
+
+[[license]]
+name = "main"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }} Example Ltd."
+)toml";
+		const auto res = rightstamp::config::loadConfigFromString(tomlText, std::nullopt, "0.1.3");
+		REQUIRE_FALSE(res.hasValue());
+		REQUIRE(res.error().size() == 1);
+		REQUIRE(res.error()[0].section == "root");
+		REQUIRE(res.error()[0].key == "min_version");
+		REQUIRE(res.error()[0].message.find(">= 0.1.6") != std::string::npos);
+	}
+}
