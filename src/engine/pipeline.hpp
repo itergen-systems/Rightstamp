@@ -46,6 +46,7 @@ enum class FileStatus : std::uint8_t {
 	SkippedUnmatched,
 	SkippedUnsupported,
 	SkippedBinary,
+	SkippedLfsPointer,
 	SkippedEmpty,
 	SkippedForeignLicense,
 	SkippedSymlink,

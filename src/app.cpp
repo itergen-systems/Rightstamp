@@ -72,6 +72,7 @@ void printReports(
 			case engine::FileStatus::SkippedUnmatched:
 			case engine::FileStatus::SkippedUnsupported:
 			case engine::FileStatus::SkippedBinary:
+			case engine::FileStatus::SkippedLfsPointer:
 			case engine::FileStatus::SkippedEmpty:
 			case engine::FileStatus::SkippedForeignLicense:
 			case engine::FileStatus::SkippedSymlink:

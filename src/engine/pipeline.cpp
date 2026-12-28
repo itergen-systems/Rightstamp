@@ -105,6 +105,7 @@ void recordReport(PipelineSummary& summary, std::string path, FileStatus status,
 		case FileStatus::SkippedUnmatched:
 		case FileStatus::SkippedUnsupported:
 		case FileStatus::SkippedBinary:
+		case FileStatus::SkippedLfsPointer:
 		case FileStatus::SkippedEmpty:
 		case FileStatus::SkippedForeignLicense:
 		case FileStatus::SkippedSymlink:
@@ -300,6 +301,8 @@ FileStatus mapNonUpdatedStatus(document::DocumentStatus status) noexcept {
 			return FileStatus::Unchanged;
 		case document::DocumentStatus::SkippedBinary:
 			return FileStatus::SkippedBinary;
+		case document::DocumentStatus::SkippedLfsPointer:
+			return FileStatus::SkippedLfsPointer;
 		case document::DocumentStatus::SkippedEmpty:
 			return FileStatus::SkippedEmpty;
 		case document::DocumentStatus::SkippedUnsupported:
@@ -414,6 +417,8 @@ std::string_view skipReasonLabel(FileStatus status) noexcept {
 			return "unsupported file type";
 		case FileStatus::SkippedBinary:
 			return "binary";
+		case FileStatus::SkippedLfsPointer:
+			return "git lfs pointer";
 		case FileStatus::SkippedEmpty:
 			return "empty";
 		case FileStatus::SkippedForeignLicense:

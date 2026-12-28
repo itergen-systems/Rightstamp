@@ -21,6 +21,7 @@
 #include "style/commentStyle.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <re2/re2.h>
 #include <string>
@@ -34,10 +35,70 @@ namespace {
 
 constexpr std::string_view utf8Bom = "\xEF\xBB\xBF";
 constexpr std::size_t binaryScanLimit = 8192;
+constexpr std::size_t gitLfsPointerMaxBytes = 1024;
+constexpr std::string_view gitLfsVersionLine = "version https://git-lfs.github.com/spec/v1";
+constexpr std::string_view gitLfsOidPrefix = "oid sha256:";
+constexpr std::string_view gitLfsSizePrefix = "size ";
+constexpr std::size_t sha256HexLength = 64;
 
 bool isBinaryContent(std::string_view content) {
 	const std::size_t scanLen = std::min(content.size(), binaryScanLimit);
 	return content.substr(0, scanLen).find('\0') != std::string_view::npos;
+}
+
+bool isValidSha256Hex(std::string_view value) {
+	if (value.size() != sha256HexLength) {
+		return false;
+	}
+	return std::ranges::all_of(value, [](char ch) { return std::isxdigit(static_cast<unsigned char>(ch)) != 0; });
+}
+
+bool isDecimalDigits(std::string_view value) {
+	if (value.empty()) {
+		return false;
+	}
+	return std::ranges::all_of(value, [](char ch) { return ch >= '0' && ch <= '9'; });
+}
+
+bool isGitLfsPointer(std::string_view content) {
+	if (content.empty() || content.size() > gitLfsPointerMaxBytes) {
+		return false;
+	}
+
+	const std::size_t firstLf = content.find('\n');
+	if (firstLf == std::string_view::npos) {
+		return false;
+	}
+	std::string_view firstLine = content.substr(0, firstLf);
+	if (!firstLine.empty() && firstLine.back() == '\r') {
+		firstLine.remove_suffix(1);
+	}
+	if (firstLine != gitLfsVersionLine) {
+		return false;
+	}
+
+	bool hasOid = false;
+	bool hasSize = false;
+	std::size_t pos = firstLf + 1;
+	while (pos < content.size()) {
+		const std::size_t lfPos = content.find('\n', pos);
+		const std::size_t lineEnd = (lfPos == std::string_view::npos) ? content.size() : lfPos;
+		std::string_view line = content.substr(pos, lineEnd - pos);
+		if (!line.empty() && line.back() == '\r') {
+			line.remove_suffix(1);
+		}
+		if (line.starts_with(gitLfsOidPrefix) && isValidSha256Hex(line.substr(gitLfsOidPrefix.size()))) {
+			hasOid = true;
+		} else if (line.starts_with(gitLfsSizePrefix) && isDecimalDigits(line.substr(gitLfsSizePrefix.size()))) {
+			hasSize = true;
+		}
+		if (lfPos == std::string_view::npos) {
+			break;
+		}
+		pos = lfPos + 1;
+	}
+
+	return hasOid && hasSize;
 }
 
 bool isWhitespaceOnly(std::string_view content) {
@@ -180,7 +241,7 @@ std::string assembleDocument(bool hasBom, std::string_view preambleText, std::st
 
 std::optional<std::string> extractOriginalComment(
     std::string_view content, std::span<const style::CommentStyle> acceptedStyles, PreambleOptions preambleOptions) {
-	if (isBinaryContent(content) || acceptedStyles.empty()) {
+	if (isBinaryContent(content) || isGitLfsPointer(content) || acceptedStyles.empty()) {
 		return std::nullopt;
 	}
 
@@ -207,6 +268,10 @@ DocumentResult processDocument(const ProcessRequest& request) {
 
 	if (isBinaryContent(content)) {
 		return DocumentResult{.status = DocumentStatus::SkippedBinary, .content = {}};
+	}
+
+	if (isGitLfsPointer(content)) {
+		return DocumentResult{.status = DocumentStatus::SkippedLfsPointer, .content = {}};
 	}
 
 	if (!request.resolvedStyle.has_value()) {
