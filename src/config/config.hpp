@@ -64,7 +64,7 @@ struct StyleRule {
 	std::vector<std::string> filenames;
 	std::string style;
 	std::vector<std::string> accept;
-	std::optional<std::size_t> preambleBlankLines;
+	std::optional<std::size_t> preambleBlankLines = std::nullopt;
 };
 
 struct LicenseRule {

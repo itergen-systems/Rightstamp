@@ -63,7 +63,7 @@ class StyleRegistry {
 	struct MappingEntry {
 		std::string primaryName;
 		std::vector<std::string> acceptNames;
-		std::optional<std::size_t> preambleBlankLines;
+		std::optional<std::size_t> preambleBlankLines = std::nullopt;
 	};
 
 	[[nodiscard]] std::optional<ResolvedStyle> buildResolvedStyle(const MappingEntry& entry) const;
