@@ -31,7 +31,7 @@
 #include <toml++/toml.hpp>
 #include <vector>
 
-#if defined(_WIN32)
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -48,7 +48,7 @@ namespace rightstamp::self {
 namespace {
 
 std::string readEnvVar(const char* name) {
-#if defined(_WIN32)
+#ifdef _WIN32
 	const int wideLen = MultiByteToWideChar(CP_UTF8, 0, name, -1, nullptr, 0);
 	if (wideLen <= 1) {
 		return {};
@@ -348,7 +348,7 @@ InstallMethod detectPackageManagerFromPath(
 } // namespace
 
 util::Result<std::filesystem::path, std::string> currentExecutablePath() {
-#if defined(_WIN32)
+#ifdef _WIN32
 	std::vector<wchar_t> buffer(512U, L'\0');
 	while (true) {
 		const DWORD copied = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));

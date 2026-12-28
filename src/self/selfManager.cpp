@@ -41,7 +41,7 @@
 #include <utility>
 #include <vector>
 
-#if defined(_WIN32)
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -88,7 +88,7 @@ bool isHex64(std::string_view digest) {
 }
 
 std::string readEnvString(const char* name) {
-#if defined(_WIN32)
+#ifdef _WIN32
 	const int wideLen = MultiByteToWideChar(CP_UTF8, 0, name, -1, nullptr, 0);
 	if (wideLen <= 1) {
 		return {};
@@ -216,7 +216,7 @@ std::string summarizeProcessFailure(std::string_view action, const util::Process
 	return std::string{action} + " failed with exit code " + std::to_string(output.exitCode);
 }
 
-#if defined(_WIN32)
+#ifdef _WIN32
 bool isRunningAsWindowsAdmin() {
 	SID_IDENTIFIER_AUTHORITY ntAuthority = SECURITY_NT_AUTHORITY;
 	PSID adminGroup = nullptr;
@@ -384,7 +384,7 @@ class HostSystemOps final : public SelfSystemOps {
 		const std::string apiUrl = "https://api.github.com/repos/" + std::string{repo} + "/releases/latest";
 		const std::string redirectUrl = "https://github.com/" + std::string{repo} + "/releases/latest";
 
-#if defined(_WIN32)
+#ifdef _WIN32
 		const std::string curlCmd = "curl.exe";
 #else
 		const std::string curlCmd = "curl";
@@ -405,7 +405,7 @@ class HostSystemOps final : public SelfSystemOps {
 		{
 			util::ProcessRequest req;
 			req.args = {curlCmd, "-fsSLI", "-o",
-#if defined(_WIN32)
+#ifdef _WIN32
 			    "NUL",
 #else
 			    "/dev/null",
@@ -430,7 +430,7 @@ class HostSystemOps final : public SelfSystemOps {
 			}
 		}
 
-#if defined(_WIN32)
+#ifdef _WIN32
 		{
 			constexpr std::string_view kPsResolveLatestCmd =
 			    "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; "
@@ -464,7 +464,7 @@ class HostSystemOps final : public SelfSystemOps {
 
 	util::Result<void, std::string> downloadFile(
 	    std::string_view url, const std::filesystem::path& destination) override {
-#if defined(_WIN32)
+#ifdef _WIN32
 		util::ProcessRequest curlReq;
 		curlReq.args = {"curl.exe", "-fsSL", "--retry", "3", "-o", destination.string(), std::string { url }};
 		auto curlRes = util::runProcess(curlReq);
@@ -514,7 +514,7 @@ class HostSystemOps final : public SelfSystemOps {
 			    "failed to create extraction directory: " + ec.message());
 		}
 
-#if defined(_WIN32)
+#ifdef _WIN32
 		util::ProcessRequest psReq;
 		psReq.args = {resolvePowerShellExecutable().string(), "-NoProfile", "-NonInteractive", "-Command",
 		    "Expand-Archive -LiteralPath $env:RIGHTSTAMP_ZIP -DestinationPath $env:RIGHTSTAMP_DST -Force"};
@@ -550,7 +550,7 @@ class HostSystemOps final : public SelfSystemOps {
 		return util::Result<std::filesystem::path, std::string>::ok(extracted);
 	}
 
-#if defined(_WIN32)
+#ifdef _WIN32
 	static util::Result<void, std::string> replaceBinaryWindowsElevated(const std::filesystem::path& newBinaryPath,
 	    const std::filesystem::path& targetExe, const InstallReceipt& receipt, std::string_view receiptToml) {
 		auto tempDirRes = createTempDirectory("rightstamp-elev-");
@@ -702,7 +702,7 @@ class HostSystemOps final : public SelfSystemOps {
 		    receipt.symlinkPath.has_value() ? receipt.symlinkPath->string() : std::string{},
 		    receiptSrc.string(),
 		    receipt.receiptPath.string(),
-#if defined(__APPLE__)
+#ifdef __APPLE__
 		    "1",
 #else
 		    "0",
@@ -740,7 +740,7 @@ class HostSystemOps final : public SelfSystemOps {
 			return util::Result<void, std::string>::err("failed to set executable permissions on updated binary");
 		}
 
-#if defined(__APPLE__)
+#ifdef __APPLE__
 		util::ProcessRequest xattrReq;
 		xattrReq.args = {"xattr", "-d", "com.apple.quarantine", stagedExe.string()};
 		(void)util::runProcess(xattrReq);
@@ -776,7 +776,7 @@ class HostSystemOps final : public SelfSystemOps {
 		    receipt.binDir.empty() ? currentExePath : (receipt.binDir / std::string{executableFileName()});
 		const std::string receiptToml = serializeInstallReceipt(receipt);
 
-#if defined(_WIN32)
+#ifdef _WIN32
 		if (receipt.scope == InstallScope::System && !isRunningAsWindowsAdmin()) {
 			return replaceBinaryWindowsElevated(newBinaryPath, targetExe, receipt, receiptToml);
 		}
@@ -789,12 +789,104 @@ class HostSystemOps final : public SelfSystemOps {
 #endif
 	}
 
+#ifndef _WIN32
+	static util::Result<void, std::string> removeInstallationUnixSudo(
+	    const InstallReceipt& receipt, const std::filesystem::path& targetExe) {
+		constexpr std::string_view kSudoUninstallCmd =
+		    "set -eu; "
+		    "symlink=\"$1\"; bin=\"$2\"; appdir=\"$3\"; receipt=\"$4\"; is_custom=\"$5\"; "
+		    "if [ -n \"$symlink\" ] && [ -L \"$symlink\" ]; then rm -f \"$symlink\"; fi; "
+		    "if [ \"$is_custom\" = \"1\" ]; then "
+		    "  rm -f \"$bin\"; "
+		    "  if [ -n \"$receipt\" ]; then rm -f \"$receipt\"; fi; "
+		    "else "
+		    "  if [ -n \"$appdir\" ] && [ -d \"$appdir\" ]; then "
+		    "    rm -rf \"$appdir\"; "
+		    "    rmdir \"$(dirname \"$appdir\")\" 2>/dev/null || true; "
+		    "  elif [ -f \"$bin\" ]; then "
+		    "    rm -f \"$bin\"; "
+		    "  fi; "
+		    "fi";
+
+		util::ProcessRequest sudoReq;
+		sudoReq.args = {
+		    "sudo",
+		    "sh",
+		    "-c",
+		    std::string{kSudoUninstallCmd},
+		    "rightstamp-uninstall",
+		    receipt.symlinkPath.has_value() ? receipt.symlinkPath->string() : std::string{},
+		    targetExe.string(),
+		    receipt.appDir.string(),
+		    receipt.receiptPath.string(),
+		    receipt.scope == InstallScope::Custom ? "1" : "0",
+		};
+		auto res = util::runInteractiveProcess(sudoReq);
+		if (!res) {
+			return util::Result<void, std::string>::err(
+			    "failed to invoke 'sudo' for system-wide uninstall: " + res.error());
+		}
+		if (res.value() != 0) {
+			return util::Result<void, std::string>::err(
+			    "privileged uninstall via 'sudo' failed with exit code " + std::to_string(res.value()));
+		}
+		return util::Result<void, std::string>::ok();
+	}
+
+	static util::Result<void, std::string> removeInstallationUnixDirect(
+	    const InstallReceipt& receipt, const std::filesystem::path& targetExe) {
+		std::error_code ec;
+		if (receipt.symlinkPath.has_value() && !receipt.symlinkPath->empty()) {
+			if (std::filesystem::is_symlink(*receipt.symlinkPath, ec) && !ec) {
+				std::filesystem::remove(*receipt.symlinkPath, ec);
+				if (ec) {
+					return util::Result<void, std::string>::err(
+					    "failed to remove symlink '" + receipt.symlinkPath->string() + "': " + ec.message());
+				}
+			}
+			ec.clear();
+		}
+
+		if (receipt.scope == InstallScope::Custom) {
+			std::filesystem::remove(targetExe, ec);
+			if (ec) {
+				return util::Result<void, std::string>::err(
+				    "failed to remove binary '" + targetExe.string() + "': " + ec.message());
+			}
+			if (!receipt.receiptPath.empty()) {
+				std::filesystem::remove(receipt.receiptPath, ec);
+			}
+			return util::Result<void, std::string>::ok();
+		}
+
+		if (!receipt.appDir.empty() && std::filesystem::exists(receipt.appDir, ec) && !ec) {
+			std::filesystem::remove_all(receipt.appDir, ec);
+			if (ec) {
+				return util::Result<void, std::string>::err(
+				    "failed to remove installation directory '" + receipt.appDir.string() + "': " + ec.message());
+			}
+			const std::filesystem::path vendorParent = receipt.appDir.parent_path();
+			if (!vendorParent.empty() && std::filesystem::is_empty(vendorParent, ec) && !ec) {
+				std::filesystem::remove(vendorParent, ec);
+			}
+			return util::Result<void, std::string>::ok();
+		}
+
+		std::filesystem::remove(targetExe, ec);
+		if (ec) {
+			return util::Result<void, std::string>::err(
+			    "failed to remove binary '" + targetExe.string() + "': " + ec.message());
+		}
+		return util::Result<void, std::string>::ok();
+	}
+#endif
+
 	util::Result<void, std::string> removeInstallation(
 	    const InstallReceipt& receipt, const std::filesystem::path& currentExePath) override {
 		const std::filesystem::path targetExe =
 		    receipt.binDir.empty() ? currentExePath : (receipt.binDir / std::string{executableFileName()});
 
-#if defined(_WIN32)
+#ifdef _WIN32
 		std::error_code ec;
 		const std::filesystem::path tempBase = std::filesystem::temp_directory_path(ec);
 		if (ec) {
@@ -860,91 +952,14 @@ class HostSystemOps final : public SelfSystemOps {
 		return util::Result<void, std::string>::ok();
 #else
 		if (receipt.scope == InstallScope::System && ::geteuid() != 0) {
-			constexpr std::string_view kSudoUninstallCmd =
-			    "set -eu; "
-			    "symlink=\"$1\"; bin=\"$2\"; appdir=\"$3\"; receipt=\"$4\"; is_custom=\"$5\"; "
-			    "if [ -n \"$symlink\" ] && [ -L \"$symlink\" ]; then rm -f \"$symlink\"; fi; "
-			    "if [ \"$is_custom\" = \"1\" ]; then "
-			    "  rm -f \"$bin\"; "
-			    "  if [ -n \"$receipt\" ]; then rm -f \"$receipt\"; fi; "
-			    "else "
-			    "  if [ -n \"$appdir\" ] && [ -d \"$appdir\" ]; then "
-			    "    rm -rf \"$appdir\"; "
-			    "    rmdir \"$(dirname \"$appdir\")\" 2>/dev/null || true; "
-			    "  elif [ -f \"$bin\" ]; then "
-			    "    rm -f \"$bin\"; "
-			    "  fi; "
-			    "fi";
-
-			util::ProcessRequest sudoReq;
-			sudoReq.args = {
-			    "sudo",
-			    "sh",
-			    "-c",
-			    std::string{kSudoUninstallCmd},
-			    "rightstamp-uninstall",
-			    receipt.symlinkPath.has_value() ? receipt.symlinkPath->string() : std::string{},
-			    targetExe.string(),
-			    receipt.appDir.string(),
-			    receipt.receiptPath.string(),
-			    receipt.scope == InstallScope::Custom ? "1" : "0",
-			};
-			auto res = util::runInteractiveProcess(sudoReq);
-			if (!res) {
-				return util::Result<void, std::string>::err(
-				    "failed to invoke 'sudo' for system-wide uninstall: " + res.error());
-			}
-			if (res.value() != 0) {
-				return util::Result<void, std::string>::err(
-				    "privileged uninstall via 'sudo' failed with exit code " + std::to_string(res.value()));
-			}
-			return util::Result<void, std::string>::ok();
+			return removeInstallationUnixSudo(receipt, targetExe);
 		}
-
-		std::error_code ec;
-		if (receipt.symlinkPath.has_value() && !receipt.symlinkPath->empty()) {
-			if (std::filesystem::is_symlink(*receipt.symlinkPath, ec) && !ec) {
-				std::filesystem::remove(*receipt.symlinkPath, ec);
-				if (ec) {
-					return util::Result<void, std::string>::err(
-					    "failed to remove symlink '" + receipt.symlinkPath->string() + "': " + ec.message());
-				}
-			}
-			ec.clear();
-		}
-
-		if (receipt.scope == InstallScope::Custom) {
-			std::filesystem::remove(targetExe, ec);
-			if (ec) {
-				return util::Result<void, std::string>::err(
-				    "failed to remove binary '" + targetExe.string() + "': " + ec.message());
-			}
-			if (!receipt.receiptPath.empty()) {
-				std::filesystem::remove(receipt.receiptPath, ec);
-			}
-		} else if (!receipt.appDir.empty() && std::filesystem::exists(receipt.appDir, ec) && !ec) {
-			std::filesystem::remove_all(receipt.appDir, ec);
-			if (ec) {
-				return util::Result<void, std::string>::err(
-				    "failed to remove installation directory '" + receipt.appDir.string() + "': " + ec.message());
-			}
-			const std::filesystem::path vendorParent = receipt.appDir.parent_path();
-			if (!vendorParent.empty() && std::filesystem::is_empty(vendorParent, ec) && !ec) {
-				std::filesystem::remove(vendorParent, ec);
-			}
-		} else {
-			std::filesystem::remove(targetExe, ec);
-			if (ec) {
-				return util::Result<void, std::string>::err(
-				    "failed to remove binary '" + targetExe.string() + "': " + ec.message());
-			}
-		}
-		return util::Result<void, std::string>::ok();
+		return removeInstallationUnixDirect(receipt, targetExe);
 #endif
 	}
 
 	bool isInteractiveInput() override {
-#if defined(_WIN32)
+#ifdef _WIN32
 		return _isatty(_fileno(stdin)) != 0;
 #else
 		return ::isatty(STDIN_FILENO) != 0;
@@ -1159,7 +1174,7 @@ std::optional<std::string> parseLatestTagFromGitHubApiJson(std::string_view json
 }
 
 std::string_view platformTargetTriple() noexcept {
-#if defined(_WIN32)
+#ifdef _WIN32
 #if defined(_M_ARM64) || defined(__aarch64__)
 	return "windows-arm64";
 #else
@@ -1181,7 +1196,7 @@ std::string_view platformTargetTriple() noexcept {
 }
 
 std::string_view releaseArchiveExtension() noexcept {
-#if defined(_WIN32)
+#ifdef _WIN32
 	return "zip";
 #else
 	return "tar.gz";
@@ -1189,7 +1204,7 @@ std::string_view releaseArchiveExtension() noexcept {
 }
 
 std::string_view executableFileName() noexcept {
-#if defined(_WIN32)
+#ifdef _WIN32
 	return "rightstamp.exe";
 #else
 	return "rightstamp";
@@ -1221,10 +1236,11 @@ SelfExitCode runSelfUpdate(const SelfUpdateOptions& options, const InstallInspec
 		return runSelfUpdateCheck(options, inspection, runningVersion, runningCore, runningHasSuffix, ops, out, err);
 	}
 
-	if (!isStandaloneManaged(inspection)) {
+	if (inspection.method != InstallMethod::Standalone || !inspection.receipt.has_value()) {
 		writeUnmanagedError("update", inspection, err);
 		return SelfExitCode::Error;
 	}
+	const InstallReceipt& receipt = *inspection.receipt;
 
 	auto targetRes = resolveTargetSemVer(options, ops);
 	if (!targetRes) {
@@ -1260,8 +1276,7 @@ SelfExitCode runSelfUpdate(const SelfUpdateOptions& options, const InstallInspec
 		return SelfExitCode::Error;
 	}
 
-	if (auto replaceRes = ops.replaceBinary(extractedRes.value(), *inspection.receipt, inspection.executablePath);
-	    !replaceRes) {
+	if (auto replaceRes = ops.replaceBinary(extractedRes.value(), receipt, inspection.executablePath); !replaceRes) {
 		err << "rightstamp: " << replaceRes.error() << '\n';
 		return SelfExitCode::Error;
 	}
@@ -1286,7 +1301,7 @@ SelfExitCode runSelfUninstall(
 
 SelfExitCode runSelfUninstall(const SelfUninstallOptions& options, const InstallInspection& inspection,
     SelfSystemOps& ops, std::istream& in, std::ostream& out, std::ostream& err) {
-	if (!isStandaloneManaged(inspection)) {
+	if (inspection.method != InstallMethod::Standalone || !inspection.receipt.has_value()) {
 		writeUnmanagedError("uninstall", inspection, err);
 		return SelfExitCode::Error;
 	}

@@ -77,7 +77,7 @@ struct InstallInspection {
 };
 
 [[nodiscard]] constexpr HostPlatform currentHostPlatform() noexcept {
-#if defined(_WIN32)
+#ifdef _WIN32
 	return HostPlatform::Windows;
 #elif defined(__APPLE__)
 	return HostPlatform::MacOS;

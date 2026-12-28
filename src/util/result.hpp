@@ -17,7 +17,6 @@
 
 #pragma once
 
-#include <optional>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -90,15 +89,15 @@ template <typename T, typename E> class Result {
 template <typename E> class Result<void, E> {
   public:
 	[[nodiscard]] static Result ok() {
-		return Result{};
+		return Result{std::in_place_index<0>, std::monostate{}};
 	}
 
 	[[nodiscard]] static Result err(E error) {
-		return Result{std::move(error)};
+		return Result{std::in_place_index<1>, std::move(error)};
 	}
 
 	[[nodiscard]] bool hasValue() const noexcept {
-		return !errorStorage.has_value();
+		return storage.index() == 0;
 	}
 
 	[[nodiscard]] explicit operator bool() const noexcept {
@@ -106,22 +105,22 @@ template <typename E> class Result<void, E> {
 	}
 
 	[[nodiscard]] const E& error() const& {
-		return *errorStorage;
+		return std::get<1>(storage);
 	}
 
 	[[nodiscard]] E& error() & {
-		return *errorStorage;
+		return std::get<1>(storage);
 	}
 
 	[[nodiscard]] E&& error() && {
-		return std::move(*errorStorage);
+		return std::get<1>(std::move(storage));
 	}
 
   private:
-	Result() = default;
-	explicit Result(E error) : errorStorage(std::move(error)) {}
+	template <std::size_t Index, typename Arg>
+	explicit Result(std::in_place_index_t<Index> tag, Arg&& arg) : storage(tag, std::forward<Arg>(arg)) {}
 
-	std::optional<E> errorStorage;
+	std::variant<std::monostate, E> storage;
 };
 
 } // namespace rightstamp::util

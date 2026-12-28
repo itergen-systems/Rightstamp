@@ -105,8 +105,9 @@ class Sha256State {
 		while (offset < bytes.size()) {
 			const std::size_t space = block.size() - blockUsed;
 			const std::size_t toCopy = std::min(space, bytes.size() - offset);
-			std::copy_n(bytes.begin() + static_cast<std::ptrdiff_t>(offset), static_cast<std::ptrdiff_t>(toCopy),
-			    block.begin() + static_cast<std::ptrdiff_t>(blockUsed));
+			for (std::size_t i = 0; i < toCopy; ++i) {
+				block.at(blockUsed + i) = bytes[offset + i];
+			}
 			blockUsed += toCopy;
 			totalBytes += toCopy;
 			offset += toCopy;
@@ -122,11 +123,15 @@ class Sha256State {
 
 		block.at(blockUsed++) = 0x80U;
 		if (blockUsed > 56U) {
-			std::fill(block.begin() + static_cast<std::ptrdiff_t>(blockUsed), block.end(), std::uint8_t{0});
+			for (std::size_t i = blockUsed; i < block.size(); ++i) {
+				block.at(i) = 0U;
+			}
 			compressBlock();
 			blockUsed = 0;
 		}
-		std::fill(block.begin() + static_cast<std::ptrdiff_t>(blockUsed), block.begin() + 56, std::uint8_t{0});
+		for (std::size_t i = blockUsed; i < 56U; ++i) {
+			block.at(i) = 0U;
+		}
 
 		for (std::size_t i = 0; i < 8U; ++i) {
 			const auto shift = static_cast<unsigned int>((7U - i) * 8U);
