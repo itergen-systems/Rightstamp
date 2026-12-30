@@ -280,7 +280,7 @@
         "file": {
           "type": "string",
           "minLength": 1,
-          "description": "Path to a licence template file relative to rightstamp.toml (mutually exclusive with 'text')."
+          "description": "Relative path to a regular licence template file confined within the directory containing rightstamp.toml (absolute paths, escapes outside the config directory, and symlinks are rejected; mutually exclusive with 'text')."
         },
         "replaces": {
           "type": "array",

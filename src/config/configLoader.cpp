@@ -19,6 +19,7 @@
 
 #include "style/styleRegistry.hpp"
 #include "templating/templateEngine.hpp"
+#include "util/confinedFileReader.hpp"
 #include "util/semver.hpp"
 
 #include <algorithm>
@@ -478,23 +479,23 @@ bool resolveLicenseFileTemplate(const std::string& section, const LicenseParseFl
 	if (flags.fileRelPath.empty()) {
 		return false;
 	}
+	if (const auto pathError = util::validateConfinedRelativePath(flags.fileRelPath); pathError.has_value()) {
+		addDiagnostic(diagnostics, section, "file", flags.fileLine, *pathError);
+		return false;
+	}
 	if (!baseDir.has_value()) {
 		addDiagnostic(diagnostics, section, "file", flags.fileLine,
 		    "cannot resolve relative 'file' path without a base directory");
 		return false;
 	}
 
-	std::filesystem::path resolved{flags.fileRelPath};
-	if (resolved.is_relative()) {
-		resolved = *baseDir / resolved;
-	}
-	auto content = readTextFile(resolved);
-	if (!content) {
-		addDiagnostic(diagnostics, section, "file", flags.fileLine, content.error());
+	auto fileRes = util::readConfinedTextFile(*baseDir, flags.fileRelPath);
+	if (!fileRes) {
+		addDiagnostic(diagnostics, section, "file", flags.fileLine, fileRes.error());
 		return false;
 	}
-	rule.sourceFile = resolved;
-	rule.text = normalizeLineEndings(std::move(content).value());
+	rule.sourceFile = std::move(fileRes.value().resolvedPath);
+	rule.text = normalizeLineEndings(std::move(fileRes.value().content));
 	return true;
 }
 

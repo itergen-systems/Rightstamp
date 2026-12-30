@@ -25,8 +25,22 @@
 #include <fstream>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <utility>
 #include <variant>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
 
 namespace {
 
@@ -55,6 +69,104 @@ void writeFile(const std::filesystem::path& filePath, std::string_view content) 
 	std::ofstream out(filePath, std::ios::binary);
 	out.write(content.data(), static_cast<std::streamsize>(content.size()));
 }
+
+std::string escapeTomlBasicString(std::string_view value) {
+	std::string escaped;
+	escaped.reserve(value.size());
+	for (const char ch : value) {
+		if (ch == '\\' || ch == '"') {
+			escaped.push_back('\\');
+		}
+		escaped.push_back(ch);
+	}
+	return escaped;
+}
+
+std::string makeFileConfigToml(std::string_view fileFieldValue) {
+	return "[[license]]\nname = \"main\"\nincludes = [\"**/*\"]\nfile = \"" + escapeTomlBasicString(fileFieldValue) +
+	    "\"\n";
+}
+
+bool hasFileDiagnosticContaining(const std::vector<rightstamp::config::Diagnostic>& diags, std::string_view needle) {
+	return std::any_of(diags.begin(), diags.end(), [&](const rightstamp::config::Diagnostic& diag) {
+		return diag.section == "license[0]" && diag.key == "file" && diag.message.find(needle) != std::string::npos;
+	});
+}
+
+struct ScopedCurrentDir {
+	std::filesystem::path original;
+
+	explicit ScopedCurrentDir(const std::filesystem::path& target) : original(std::filesystem::current_path()) {
+		std::filesystem::current_path(target);
+	}
+
+	~ScopedCurrentDir() {
+		std::error_code ec;
+		std::filesystem::current_path(original, ec);
+	}
+
+	ScopedCurrentDir(const ScopedCurrentDir&) = delete;
+	ScopedCurrentDir& operator=(const ScopedCurrentDir&) = delete;
+	ScopedCurrentDir(ScopedCurrentDir&&) = delete;
+	ScopedCurrentDir& operator=(ScopedCurrentDir&&) = delete;
+};
+
+struct ScopedRemovePath {
+	std::filesystem::path path;
+
+	explicit ScopedRemovePath(std::filesystem::path target) : path(std::move(target)) {}
+
+	~ScopedRemovePath() {
+		std::error_code ec;
+		std::filesystem::remove(path, ec);
+	}
+
+	ScopedRemovePath(const ScopedRemovePath&) = delete;
+	ScopedRemovePath& operator=(const ScopedRemovePath&) = delete;
+	ScopedRemovePath(ScopedRemovePath&&) = delete;
+	ScopedRemovePath& operator=(ScopedRemovePath&&) = delete;
+};
+
+bool tryCreateFileSymlink(const std::filesystem::path& target, const std::filesystem::path& linkPath) {
+	std::error_code ec;
+	std::filesystem::create_symlink(target, linkPath, ec);
+#ifdef _WIN32
+	return !ec;
+#else
+	REQUIRE_FALSE(ec);
+	return true;
+#endif
+}
+
+bool tryCreateDirectorySymlink(const std::filesystem::path& target, const std::filesystem::path& linkPath) {
+	std::error_code ec;
+	std::filesystem::create_directory_symlink(target, linkPath, ec);
+#ifdef _WIN32
+	return !ec;
+#else
+	REQUIRE_FALSE(ec);
+	return true;
+#endif
+}
+
+#ifdef _WIN32
+bool tryCreateDirectoryJunction(const std::filesystem::path& target, const std::filesystem::path& linkPath) {
+	std::wstring cmdLine = L"cmd.exe /d /c mklink /J \"" + linkPath.wstring() + L"\" \"" + target.wstring() + L"\"";
+	STARTUPINFOW startupInfo{};
+	startupInfo.cb = sizeof(startupInfo);
+	PROCESS_INFORMATION procInfo{};
+	if (CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+	        &startupInfo, &procInfo) == 0) {
+		return false;
+	}
+	(void)WaitForSingleObject(procInfo.hProcess, INFINITE);
+	DWORD exitCode = 1U;
+	const BOOL gotExit = GetExitCodeProcess(procInfo.hProcess, &exitCode);
+	(void)CloseHandle(procInfo.hThread);
+	(void)CloseHandle(procInfo.hProcess);
+	return gotExit != 0 && exitCode == 0U;
+}
+#endif
 
 } // namespace
 
@@ -675,4 +787,238 @@ text = "Copyright (c) {{ startYear }} Example Ltd."
 		REQUIRE(res.error()[0].key == "min_version");
 		REQUIRE(res.error()[0].message.find(">= 0.2.1") != std::string::npos);
 	}
+}
+
+TEST_CASE("loadConfigFromFile accepts valid confined licence template paths", "[config][loader]") {
+	const TempDir temp{"config_loader_confined_ok"};
+	const std::filesystem::path configDir = temp.path / "repo";
+	writeFile(configDir / "HEADER.txt", "Root Header");
+	writeFile(configDir / "headers" / "sub" / "mit.txt", "Nested MIT");
+	writeFile(configDir / "..mit.txt", "Leading Dots");
+	writeFile(configDir / "headers" / "v1..v2.txt", "Double Dots In Name");
+
+	const std::filesystem::path canonicalConfigDir = std::filesystem::canonical(configDir);
+
+	SECTION("accepts simple, dotted, nested, and intra-directory parent segments") {
+		const std::vector<std::pair<std::string_view, std::pair<std::string_view, std::filesystem::path>>> cases{
+		    {"HEADER.txt", {"Root Header", canonicalConfigDir / "HEADER.txt"}},
+		    {"./HEADER.txt", {"Root Header", canonicalConfigDir / "HEADER.txt"}},
+		    {"headers/sub/mit.txt", {"Nested MIT", canonicalConfigDir / "headers" / "sub" / "mit.txt"}},
+		    {"./headers/./sub/mit.txt", {"Nested MIT", canonicalConfigDir / "headers" / "sub" / "mit.txt"}},
+		    {"headers/../HEADER.txt", {"Root Header", canonicalConfigDir / "HEADER.txt"}},
+		    {"headers/sub/../v1..v2.txt", {"Double Dots In Name", canonicalConfigDir / "headers" / "v1..v2.txt"}},
+		    {"..mit.txt", {"Leading Dots", canonicalConfigDir / "..mit.txt"}},
+		};
+
+		for (const auto& [relPath, expected] : cases) {
+			INFO("file = " << relPath);
+			writeFile(configDir / "rightstamp.toml", makeFileConfigToml(relPath));
+			const auto res = rightstamp::config::loadConfigFromFile(configDir / "rightstamp.toml");
+			REQUIRE(res.hasValue());
+			REQUIRE(res.value().licenses[0].text == expected.first);
+			REQUIRE(res.value().licenses[0].sourceFile == expected.second);
+		}
+	}
+
+	SECTION("accepts bare relative config filename resolved against current working directory") {
+		writeFile(configDir / "rightstamp.toml", makeFileConfigToml("HEADER.txt"));
+		const ScopedCurrentDir cwdGuard{configDir};
+		const auto res = rightstamp::config::loadConfigFromFile("rightstamp.toml");
+		REQUIRE(res.hasValue());
+		REQUIRE(res.value().licenses[0].text == "Root Header");
+		REQUIRE(res.value().licenses[0].sourceFile == canonicalConfigDir / "HEADER.txt");
+	}
+
+	SECTION("allows symlinked ancestor directory above the config directory") {
+		const std::filesystem::path ancestorLink = temp.path / "ancestor_link";
+		const ScopedRemovePath removeLink{ancestorLink};
+		if (!tryCreateDirectorySymlink(configDir, ancestorLink)) {
+			SKIP("creating symbolic links is not permitted in this Windows environment");
+		}
+		writeFile(configDir / "rightstamp.toml", makeFileConfigToml("headers/sub/mit.txt"));
+		const auto res = rightstamp::config::loadConfigFromFile(ancestorLink / "rightstamp.toml");
+		REQUIRE(res.hasValue());
+		REQUIRE(res.value().licenses[0].text == "Nested MIT");
+		REQUIRE(res.value().licenses[0].sourceFile == canonicalConfigDir / "headers" / "sub" / "mit.txt");
+	}
+
+#ifdef _WIN32
+	SECTION("allows NTFS junction ancestor directory above the config directory") {
+		const std::filesystem::path ancestorJunction = temp.path / "ancestor_junction";
+		const ScopedRemovePath removeJunction{ancestorJunction};
+		REQUIRE(tryCreateDirectoryJunction(configDir, ancestorJunction));
+		writeFile(configDir / "rightstamp.toml", makeFileConfigToml("headers/sub/mit.txt"));
+		const auto res = rightstamp::config::loadConfigFromFile(ancestorJunction / "rightstamp.toml");
+		REQUIRE(res.hasValue());
+		REQUIRE(res.value().licenses[0].text == "Nested MIT");
+		REQUIRE(res.value().licenses[0].sourceFile == canonicalConfigDir / "headers" / "sub" / "mit.txt");
+	}
+#endif
+}
+
+TEST_CASE("loadConfigFromFile rejects absolute, rooted, invalid, and escaping template paths", "[config][loader]") {
+	const TempDir temp{"config_loader_confined_reject"};
+	const std::filesystem::path configDir = temp.path / "repo";
+	const std::filesystem::path outsideDir = temp.path / "outside";
+	writeFile(configDir / "HEADER.txt", "Safe Header");
+	writeFile(configDir / "headers" / "mit.txt", "MIT");
+	writeFile(outsideDir / "secret.txt", "TOP SECRET");
+
+	SECTION("rejects absolute paths outside and inside the config directory") {
+		const std::vector<std::filesystem::path> absPaths{
+		    outsideDir / "secret.txt",
+		    configDir / "HEADER.txt",
+		};
+		for (const std::filesystem::path& absPath : absPaths) {
+			INFO("absPath = " << absPath.string());
+			writeFile(configDir / "rightstamp.toml", makeFileConfigToml(absPath.string()));
+			const auto res = rightstamp::config::loadConfigFromFile(configDir / "rightstamp.toml");
+			REQUIRE_FALSE(res.hasValue());
+			REQUIRE(hasFileDiagnosticContaining(res.error(), "relative"));
+		}
+
+		const auto noBaseRes = rightstamp::config::loadConfigFromString(
+		    makeFileConfigToml((outsideDir / "secret.txt").string()), std::nullopt);
+		REQUIRE_FALSE(noBaseRes.hasValue());
+		REQUIRE(hasFileDiagnosticContaining(noBaseRes.error(), "relative"));
+	}
+
+	SECTION("rejects trailing slashes, dot leaves, and directories") {
+		const std::vector<std::pair<std::string_view, std::string_view>> cases{
+		    {"headers/", "regular file"},
+		    {"HEADER.txt/", "regular file"},
+		    {".", "regular file"},
+		    {"headers/.", "regular file"},
+		    {"headers/..", "regular file"},
+		    {"headers", "regular file"},
+		};
+		for (const auto& [relPath, expectedNeedle] : cases) {
+			INFO("file = " << relPath);
+			writeFile(configDir / "rightstamp.toml", makeFileConfigToml(relPath));
+			const auto res = rightstamp::config::loadConfigFromFile(configDir / "rightstamp.toml");
+			REQUIRE_FALSE(res.hasValue());
+			REQUIRE(hasFileDiagnosticContaining(res.error(), expectedNeedle));
+		}
+	}
+
+	SECTION("rejects embedded NUL byte in template path") {
+		writeFile(configDir / "rightstamp.toml",
+		    "[[license]]\nname = \"main\"\nincludes = [\"**/*\"]\nfile = \"HEADER.txt\\u0000ignored\"\n");
+		const auto res = rightstamp::config::loadConfigFromFile(configDir / "rightstamp.toml");
+		REQUIRE_FALSE(res.hasValue());
+		REQUIRE(hasFileDiagnosticContaining(res.error(), "NUL"));
+	}
+
+	SECTION("rejects parent-directory escapes, escape-and-reenter, and invalid intermediate segments") {
+		const std::vector<std::pair<std::string, std::string_view>> cases{
+		    {"../outside/secret.txt", "escapes"},
+		    {"headers/../../outside/secret.txt", "escapes"},
+		    {"../repo/HEADER.txt", "escapes"},
+		    {"missing_dir/../HEADER.txt", "does not exist"},
+		    {"HEADER.txt/../HEADER.txt", "not a directory"},
+		};
+		for (const auto& [relPath, expectedNeedle] : cases) {
+			INFO("file = " << relPath);
+			writeFile(configDir / "rightstamp.toml", makeFileConfigToml(relPath));
+			const auto res = rightstamp::config::loadConfigFromFile(configDir / "rightstamp.toml");
+			REQUIRE_FALSE(res.hasValue());
+			REQUIRE(hasFileDiagnosticContaining(res.error(), expectedNeedle));
+		}
+	}
+
+#ifdef _WIN32
+	SECTION("rejects Windows root-relative, drive-relative, UNC, ADS, and device paths") {
+		const std::vector<std::pair<std::string_view, std::string_view>> cases{
+		    {R"(\Windows\win.ini)", "relative"},
+		    {"/secret.txt", "relative"},
+		    {"C:secret.txt", "relative"},
+		    {R"(\\server\share\secret.txt)", "relative"},
+		    {"HEADER.txt:ads", ":"},
+		    {"NUL", "regular file"},
+		};
+		for (const auto& [relPath, expectedNeedle] : cases) {
+			INFO("file = " << relPath);
+			writeFile(configDir / "rightstamp.toml", makeFileConfigToml(relPath));
+			const auto res = rightstamp::config::loadConfigFromFile(configDir / "rightstamp.toml");
+			REQUIRE_FALSE(res.hasValue());
+			REQUIRE(hasFileDiagnosticContaining(res.error(), expectedNeedle));
+		}
+	}
+#endif
+}
+
+TEST_CASE("loadConfigFromFile refuses symlinks, junctions, and non-regular template files", "[config][loader]") {
+	const TempDir temp{"config_loader_symlinks"};
+	const std::filesystem::path configDir = temp.path / "repo";
+	const std::filesystem::path outsideDir = temp.path / "outside";
+	writeFile(configDir / "HEADER.txt", "Safe Root Header");
+	writeFile(configDir / "real.txt", "Real Inside File");
+	writeFile(configDir / "real_headers" / "mit.txt", "Real Inside Dir");
+	writeFile(outsideDir / "secret.txt", "PRIVATE SSH KEY");
+
+	SECTION("rejects file symlinks pointing outside, inside, or dangling") {
+		const std::filesystem::path linkOut = configDir / "link_out.txt";
+		const std::filesystem::path linkIn = configDir / "link_in.txt";
+		const std::filesystem::path linkDangling = configDir / "link_dangling.txt";
+		if (!tryCreateFileSymlink(outsideDir / "secret.txt", linkOut)) {
+			SKIP("creating symbolic links is not permitted in this Windows environment");
+		}
+		REQUIRE(tryCreateFileSymlink(configDir / "real.txt", linkIn));
+		REQUIRE(tryCreateFileSymlink(outsideDir / "missing.txt", linkDangling));
+
+		for (const std::string_view relPath : {"link_out.txt", "link_in.txt", "link_dangling.txt"}) {
+			INFO("file = " << relPath);
+			writeFile(configDir / "rightstamp.toml", makeFileConfigToml(relPath));
+			const auto res = rightstamp::config::loadConfigFromFile(configDir / "rightstamp.toml");
+			REQUIRE_FALSE(res.hasValue());
+			REQUIRE(hasFileDiagnosticContaining(res.error(), "symbolic link"));
+		}
+	}
+
+	SECTION("rejects directory symlinks pointing outside, inside, and followed by parent traversal") {
+		const std::filesystem::path dirLinkOut = configDir / "dir_out";
+		const std::filesystem::path dirLinkIn = configDir / "dir_in";
+		const ScopedRemovePath removeOut{dirLinkOut};
+		const ScopedRemovePath removeIn{dirLinkIn};
+		if (!tryCreateDirectorySymlink(outsideDir, dirLinkOut)) {
+			SKIP("creating symbolic links is not permitted in this Windows environment");
+		}
+		REQUIRE(tryCreateDirectorySymlink(configDir / "real_headers", dirLinkIn));
+
+		for (const std::string_view relPath : {"dir_out/secret.txt", "dir_in/mit.txt", "dir_in/../HEADER.txt"}) {
+			INFO("file = " << relPath);
+			writeFile(configDir / "rightstamp.toml", makeFileConfigToml(relPath));
+			const auto res = rightstamp::config::loadConfigFromFile(configDir / "rightstamp.toml");
+			REQUIRE_FALSE(res.hasValue());
+			REQUIRE(hasFileDiagnosticContaining(res.error(), "symbolic link"));
+		}
+	}
+
+#ifdef _WIN32
+	SECTION("rejects NTFS directory junctions pointing outside, inside, and followed by parent traversal") {
+		const std::filesystem::path juncOut = configDir / "junc_out";
+		const std::filesystem::path juncIn = configDir / "junc_in";
+		const ScopedRemovePath removeOut{juncOut};
+		const ScopedRemovePath removeIn{juncIn};
+		REQUIRE(tryCreateDirectoryJunction(outsideDir, juncOut));
+		REQUIRE(tryCreateDirectoryJunction(configDir / "real_headers", juncIn));
+
+		for (const std::string_view relPath : {"junc_out/secret.txt", "junc_in/mit.txt", "junc_in/../HEADER.txt"}) {
+			INFO("file = " << relPath);
+			writeFile(configDir / "rightstamp.toml", makeFileConfigToml(relPath));
+			const auto res = rightstamp::config::loadConfigFromFile(configDir / "rightstamp.toml");
+			REQUIRE_FALSE(res.hasValue());
+			REQUIRE(hasFileDiagnosticContaining(res.error(), "symbolic link"));
+		}
+	}
+#else
+	SECTION("rejects FIFO special file without blocking") {
+		const std::filesystem::path fifoPath = configDir / "pipe.txt";
+		REQUIRE(::mkfifo(fifoPath.c_str(), 0600) == 0);
+		writeFile(configDir / "rightstamp.toml", makeFileConfigToml("pipe.txt"));
+		const auto res = rightstamp::config::loadConfigFromFile(configDir / "rightstamp.toml");
+		REQUIRE_FALSE(res.hasValue());
+		REQUIRE(hasFileDiagnosticContaining(res.error(), "regular file"));
+	}
+#endif
 }
