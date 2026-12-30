@@ -35,7 +35,7 @@ struct ResolvedStyle {
 	std::vector<CommentStyle> accept;
 	std::size_t preambleBlankLines = 1;
 	std::size_t headerBlankLines = 1;
-	std::vector<std::string> denyTokens = {};
+	std::vector<std::string> denyTokens;
 };
 
 [[nodiscard]] const std::vector<CommentStyle>& builtinCommentStyles();

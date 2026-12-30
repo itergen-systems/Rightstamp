@@ -272,12 +272,9 @@ std::string formatCodePoint(std::uint32_t codePoint) {
 	constexpr std::string_view hexDigits = "0123456789ABCDEF";
 	std::string hex;
 	std::uint32_t value = codePoint;
-	do {
+	while (value != 0U || hex.size() < 4U) {
 		hex.push_back(hexDigits[value & 0x0FU]);
 		value >>= 4U;
-	} while (value != 0U);
-	while (hex.size() < 4U) {
-		hex.push_back('0');
 	}
 	std::ranges::reverse(hex);
 	return "U+" + hex;
@@ -294,60 +291,76 @@ struct DecodedUtf8 {
 	bool valid = false;
 };
 
+bool isUtf8Continuation(std::uint32_t byte) noexcept {
+	return (byte & 0xC0U) == 0x80U;
+}
+
+std::uint32_t byteAt(std::string_view text, std::size_t pos) noexcept {
+	return static_cast<std::uint32_t>(static_cast<unsigned char>(text[pos]));
+}
+
+DecodedUtf8 decodeUtf8TwoByte(std::string_view text, std::size_t pos, std::uint32_t b0) noexcept {
+	if (pos + 1 >= text.size()) {
+		return {};
+	}
+	const std::uint32_t b1 = byteAt(text, pos + 1);
+	if (!isUtf8Continuation(b1)) {
+		return {};
+	}
+	const std::uint32_t cp = ((b0 & 0x1FU) << 6U) | (b1 & 0x3FU);
+	if (cp < 0x80U) {
+		return {};
+	}
+	return DecodedUtf8{.codePoint = cp, .length = 2, .valid = true};
+}
+
+DecodedUtf8 decodeUtf8ThreeByte(std::string_view text, std::size_t pos, std::uint32_t b0) noexcept {
+	if (pos + 2 >= text.size()) {
+		return {};
+	}
+	const std::uint32_t b1 = byteAt(text, pos + 1);
+	const std::uint32_t b2 = byteAt(text, pos + 2);
+	if (!isUtf8Continuation(b1) || !isUtf8Continuation(b2)) {
+		return {};
+	}
+	const std::uint32_t cp = ((b0 & 0x0FU) << 12U) | ((b1 & 0x3FU) << 6U) | (b2 & 0x3FU);
+	if (cp < 0x800U || (cp >= 0xD800U && cp <= 0xDFFFU)) {
+		return {};
+	}
+	return DecodedUtf8{.codePoint = cp, .length = 3, .valid = true};
+}
+
+DecodedUtf8 decodeUtf8FourByte(std::string_view text, std::size_t pos, std::uint32_t b0) noexcept {
+	if (pos + 3 >= text.size()) {
+		return {};
+	}
+	const std::uint32_t b1 = byteAt(text, pos + 1);
+	const std::uint32_t b2 = byteAt(text, pos + 2);
+	const std::uint32_t b3 = byteAt(text, pos + 3);
+	if (!isUtf8Continuation(b1) || !isUtf8Continuation(b2) || !isUtf8Continuation(b3)) {
+		return {};
+	}
+	const std::uint32_t cp = ((b0 & 0x07U) << 18U) | ((b1 & 0x3FU) << 12U) | ((b2 & 0x3FU) << 6U) | (b3 & 0x3FU);
+	if (cp < 0x10000U || cp > 0x10FFFFU) {
+		return {};
+	}
+	return DecodedUtf8{.codePoint = cp, .length = 4, .valid = true};
+}
+
 DecodedUtf8 decodeUtf8At(std::string_view text, std::size_t pos) noexcept {
-	const auto b0 = static_cast<std::uint32_t>(static_cast<unsigned char>(text[pos]));
+	const std::uint32_t b0 = byteAt(text, pos);
 	if (b0 < 0x80U) {
 		return DecodedUtf8{.codePoint = b0, .length = 1, .valid = true};
 	}
-
 	if ((b0 & 0xE0U) == 0xC0U) {
-		if (pos + 1 >= text.size()) {
-			return {};
-		}
-		const auto b1 = static_cast<std::uint32_t>(static_cast<unsigned char>(text[pos + 1]));
-		if ((b1 & 0xC0U) != 0x80U) {
-			return {};
-		}
-		const std::uint32_t cp = ((b0 & 0x1FU) << 6U) | (b1 & 0x3FU);
-		if (cp < 0x80U) {
-			return {};
-		}
-		return DecodedUtf8{.codePoint = cp, .length = 2, .valid = true};
+		return decodeUtf8TwoByte(text, pos, b0);
 	}
-
 	if ((b0 & 0xF0U) == 0xE0U) {
-		if (pos + 2 >= text.size()) {
-			return {};
-		}
-		const auto b1 = static_cast<std::uint32_t>(static_cast<unsigned char>(text[pos + 1]));
-		const auto b2 = static_cast<std::uint32_t>(static_cast<unsigned char>(text[pos + 2]));
-		if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U) {
-			return {};
-		}
-		const std::uint32_t cp = ((b0 & 0x0FU) << 12U) | ((b1 & 0x3FU) << 6U) | (b2 & 0x3FU);
-		if (cp < 0x800U || (cp >= 0xD800U && cp <= 0xDFFFU)) {
-			return {};
-		}
-		return DecodedUtf8{.codePoint = cp, .length = 3, .valid = true};
+		return decodeUtf8ThreeByte(text, pos, b0);
 	}
-
 	if ((b0 & 0xF8U) == 0xF0U) {
-		if (pos + 3 >= text.size()) {
-			return {};
-		}
-		const auto b1 = static_cast<std::uint32_t>(static_cast<unsigned char>(text[pos + 1]));
-		const auto b2 = static_cast<std::uint32_t>(static_cast<unsigned char>(text[pos + 2]));
-		const auto b3 = static_cast<std::uint32_t>(static_cast<unsigned char>(text[pos + 3]));
-		if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U || (b3 & 0xC0U) != 0x80U) {
-			return {};
-		}
-		const std::uint32_t cp = ((b0 & 0x07U) << 18U) | ((b1 & 0x3FU) << 12U) | ((b2 & 0x3FU) << 6U) | (b3 & 0x3FU);
-		if (cp < 0x10000U || cp > 0x10FFFFU) {
-			return {};
-		}
-		return DecodedUtf8{.codePoint = cp, .length = 4, .valid = true};
+		return decodeUtf8FourByte(text, pos, b0);
 	}
-
 	return {};
 }
 
