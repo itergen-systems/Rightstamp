@@ -32,54 +32,54 @@ endfunction()
 
 rightstamp_add_test_suite(rightstamp_config_tests
 	SOURCES
-		configDiscoveryTest.cpp
-		configLoaderTest.cpp
-		pathMatcherTest.cpp
-		scopeResolverTest.cpp
+		config/configDiscoveryTest.cpp
+		config/configLoaderTest.cpp
+		config/pathMatcherTest.cpp
+		config/scopeResolverTest.cpp
 	LIBS
 		rightstamp::config
 )
 
 rightstamp_add_test_suite(rightstamp_style_tests
 	SOURCES
-		styleRegistryTest.cpp
+		style/styleRegistryTest.cpp
 	LIBS
 		rightstamp::style
 )
 
 rightstamp_add_test_suite(rightstamp_document_tests
 	SOURCES
-		documentProcessorTest.cpp
-		preambleTest.cpp
+		document/documentProcessorTest.cpp
+		document/preambleTest.cpp
 	LIBS
 		rightstamp::document
 )
 
 rightstamp_add_test_suite(rightstamp_templating_tests
 	SOURCES
-		templateEngineTest.cpp
+		templating/templateEngineTest.cpp
 	LIBS
 		rightstamp::templating
 )
 
 rightstamp_add_test_suite(rightstamp_git_tests
 	SOURCES
-		gitHistoryTest.cpp
-		yearResolverTest.cpp
+		git/gitHistoryTest.cpp
+		git/yearResolverTest.cpp
 	LIBS
 		rightstamp::git
 )
 
 rightstamp_add_test_suite(rightstamp_cli_tests
 	SOURCES
-		cliParserTest.cpp
+		cli/cliParserTest.cpp
 	LIBS
 		rightstamp::cli
 )
 
 rightstamp_add_test_suite(rightstamp_self_tests
 	SOURCES
-		selfManagerTest.cpp
+		self/selfManagerTest.cpp
 	LIBS
 		rightstamp::self
 )
@@ -87,7 +87,7 @@ rightstamp_add_test_suite(rightstamp_self_tests
 rightstamp_add_test_suite(rightstamp_engine_tests
 	SOURCES
 		atomicFileWriterTest.cpp
-		pipelineTest.cpp
+		engine/pipelineTest.cpp
 	LIBS
 		rightstamp::engine
 )
