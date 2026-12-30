@@ -55,6 +55,7 @@ jobs:
       - name: Check POSIX shell scripts syntax
         run: |
           sh -n .github/hooks/pre-commit
+          sh -n .github/hooks/pre-push
           sh -n scripts/install.sh
           sh -n scripts/rightstamp-hook.sh
 

@@ -57,7 +57,7 @@ ctest --preset ci --output-on-failure
 - **Naming:** Enforced by [`.clang-tidy`](.clang-tidy) and [`cmake/checkFilenames.cmake`](cmake/checkFilenames.cmake):
   - `camelCase` for functions, variables, C/C++ filenames, and source directories (leading uppercase acronyms are allowed, e.g. `IOports.hpp`).
   - `PascalCase` for classes, structs, and enums.
-- **Static analysis:** CI runs `clang-tidy` with warnings treated as errors on `src/**/*.cpp`.
+- **Static analysis:** The shared `pre-push` hook runs `clang-tidy` in parallel on changed `src/` files (and includers of changed headers) before pushing, using a configured build directory with `compile_commands.json` (such as `build/debug` or `build/ci`, or `RIGHTSTAMP_CLANG_TIDY_BUILD_DIR`). CI runs `clang-tidy` with warnings treated as errors on all `src/**/*.cpp`.
 - **Copyright headers:** Source files carry Apache-2.0 headers enforced by [`rightstamp.toml`](rightstamp.toml). Run `rightstamp check` to verify or `rightstamp fix` to update headers.
 
 ## Commit Messages & Pull Requests
