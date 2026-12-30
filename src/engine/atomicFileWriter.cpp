@@ -312,11 +312,17 @@ class PosixTempFileCleanupGuard {
 };
 
 #ifndef __APPLE__
+int openReadOnlyNoIntr(const char* path) noexcept {
+	while (true) {
+		const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
+		if (fd >= 0 || errno != EINTR) {
+			return fd;
+		}
+	}
+}
+
 util::Result<bool, std::string> fillRandomBytesFromUrandom(std::array<std::uint8_t, randomTokenBytes>& bytes) {
-	int rawFd = -1;
-	do {
-		rawFd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-	} while (rawFd < 0 && errno == EINTR);
+	const int rawFd = openReadOnlyNoIntr("/dev/urandom");
 	if (rawFd < 0) {
 		const int err = errno;
 		return util::Result<bool, std::string>::err(std::string{"failed to open /dev/urandom: "} + std::strerror(err));
@@ -392,6 +398,15 @@ struct CreatedTempFile {
 	FdGuard fd;
 };
 
+int openExclusiveNoIntr(const char* path, mode_t createMode) noexcept {
+	while (true) {
+		const int fd = ::open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, createMode);
+		if (fd >= 0 || errno != EINTR) {
+			return fd;
+		}
+	}
+}
+
 util::Result<CreatedTempFile, std::string> createExclusiveTempFile(
     const std::filesystem::path& parentDir, mode_t createMode, const detail::TempNameGenerator& generateTempName) {
 	for (int attempt = 0; attempt < maxTempCreateAttempts; ++attempt) {
@@ -405,10 +420,7 @@ util::Result<CreatedTempFile, std::string> createExclusiveTempFile(
 
 		const std::filesystem::path candidate =
 		    parentDir.empty() ? std::filesystem::path{nameRes.value()} : (parentDir / nameRes.value());
-		int rawFd = -1;
-		do {
-			rawFd = ::open(candidate.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, createMode);
-		} while (rawFd < 0 && errno == EINTR);
+		const int rawFd = openExclusiveNoIntr(candidate.c_str(), createMode);
 		if (rawFd >= 0) {
 			return util::Result<CreatedTempFile, std::string>::ok(
 			    CreatedTempFile{.path = candidate, .fd = FdGuard{rawFd}});
@@ -449,12 +461,13 @@ util::Result<bool, std::string> writeAllPosix(int fd, std::string_view content, 
 }
 
 util::Result<bool, std::string> applyModePosix(int fd, mode_t mode, const std::filesystem::path& tempPath) {
-	int rc = -1;
-	do {
-		rc = ::fchmod(fd, mode);
-	} while (rc != 0 && errno == EINTR);
-	if (rc == 0) {
-		return util::Result<bool, std::string>::ok(true);
+	while (true) {
+		if (::fchmod(fd, mode) == 0) {
+			return util::Result<bool, std::string>::ok(true);
+		}
+		if (errno != EINTR) {
+			break;
+		}
 	}
 
 	const int err = errno;
@@ -486,7 +499,7 @@ util::Result<std::string, std::string> generateRandomTempName() {
 	name.reserve(prefix.size() + (bytes.size() * 2U));
 	name.append(prefix);
 	for (const std::uint8_t byte : bytes) {
-		const unsigned int value = static_cast<unsigned int>(byte);
+		const auto value = static_cast<unsigned int>(byte);
 		name.push_back(hexDigits[(value >> 4U) & 0x0FU]);
 		name.push_back(hexDigits[value & 0x0FU]);
 	}
