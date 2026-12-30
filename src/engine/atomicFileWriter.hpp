@@ -20,6 +20,7 @@
 #include "util/result.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -29,5 +30,14 @@ namespace rightstamp::engine {
 /// and atomic rename/replace, preserving file permissions where supported.
 [[nodiscard]] util::Result<bool, std::string> atomicWriteFile(
     const std::filesystem::path& targetPath, std::string_view content);
+
+namespace detail {
+
+using TempNameGenerator = std::function<util::Result<std::string, std::string>()>;
+
+[[nodiscard]] util::Result<bool, std::string> atomicWriteFileWithNameGenerator(
+    const std::filesystem::path& targetPath, std::string_view content, const TempNameGenerator& generateTempName);
+
+} // namespace detail
 
 } // namespace rightstamp::engine
