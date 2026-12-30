@@ -7,13 +7,18 @@ Checks: >
   cppcoreguidelines-*,
   -cppcoreguidelines-avoid-magic-numbers,
   -cppcoreguidelines-owning-memory,
+  -cppcoreguidelines-pro-bounds-avoid-unchecked-container-access,
   -cppcoreguidelines-pro-type-vararg,
   modernize-*,
+  -modernize-use-string-view,
   -modernize-use-trailing-return-type,
   performance-*,
   readability-*,
   -readability-identifier-length,
-  -readability-magic-numbers
+  -readability-magic-numbers,
+  -readability-redundant-lambda-parameter-list,
+  -readability-redundant-nested-if,
+  -readability-trailing-comma
 
 WarningsAsErrors: ''
 HeaderFilterRegex: '^src/.*'

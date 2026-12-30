@@ -1,0 +1,222 @@
+#!/bin/sh
+set -euf
+
+# Run clang-tidy on changed src/ C/C++ implementation files (and includers of changed headers)
+# before pushing. Mirrors CI's clang-tidy check without slowing down individual commits.
+
+is_zero_sha() {
+	case "$1" in
+		''|*[!0]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+is_impl_file() {
+	case "$1" in
+		*.c|*.cc|*.cpp|*.cxx) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+is_header_file() {
+	case "$1" in
+		*.h|*.hh|*.hpp|*.hxx|*.ipp|*.tpp) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+list_all_src_impls() {
+	find src -type f \( -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.cxx' \) | sort
+}
+
+resolve_clang_tidy() {
+	if command -v clang-tidy >/dev/null 2>&1; then
+		command -v clang-tidy
+		return 0
+	fi
+	for candidate in \
+		"/c/Program Files/LLVM/bin/clang-tidy.exe" \
+		"/opt/homebrew/opt/llvm/bin/clang-tidy" \
+		"/usr/local/opt/llvm/bin/clang-tidy"
+	do
+		if [ -x "$candidate" ]; then
+			printf '%s\n' "$candidate"
+			return 0
+		fi
+	done
+	return 1
+}
+
+resolve_build_dir() {
+	if [ -n "${RIGHTSTAMP_CLANG_TIDY_BUILD_DIR:-}" ]; then
+		if [ -f "${RIGHTSTAMP_CLANG_TIDY_BUILD_DIR}/compile_commands.json" ]; then
+			printf '%s\n' "$RIGHTSTAMP_CLANG_TIDY_BUILD_DIR"
+			return 0
+		fi
+		printf 'error: RIGHTSTAMP_CLANG_TIDY_BUILD_DIR="%s" does not contain compile_commands.json\n' \
+			"$RIGHTSTAMP_CLANG_TIDY_BUILD_DIR" >&2
+		return 1
+	fi
+	for candidate in ./build/ci ./build/debug ./build/release ./build/release-windows ./build; do
+		if [ -f "${candidate}/compile_commands.json" ] && \
+			grep -Eiq 'src[/\\]' "${candidate}/compile_commands.json"; then
+			printf '%s\n' "$candidate"
+			return 0
+		fi
+	done
+	return 1
+}
+
+tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/rightstamp-pre-push.XXXXXX")
+trap 'rm -rf "$tmp_dir"' EXIT
+
+raw_changed="$tmp_dir/changed"
+raw_targets="$tmp_dir/raw_targets"
+targets_file="$tmp_dir/targets"
+includers_file="$tmp_dir/includers"
+dirty_file="$tmp_dir/dirty"
+
+: > "$raw_changed"
+: > "$raw_targets"
+
+check_all=0
+
+while IFS=' ' read -r local_ref local_sha remote_ref remote_sha; do
+	[ -z "${local_ref:-}" ] && continue
+	if [ "$local_ref" = "(delete)" ] || is_zero_sha "${local_sha:-}"; then
+		continue
+	fi
+
+	base=""
+	if ! is_zero_sha "${remote_sha:-}" && git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+		base=$(git merge-base "$remote_sha" "$local_sha" 2>/dev/null || true)
+	fi
+
+	if [ -z "$base" ]; then
+		if git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+			base=$(git merge-base "$local_sha" origin/main 2>/dev/null || true)
+		elif git rev-parse --verify --quiet main >/dev/null 2>&1; then
+			base=$(git merge-base "$local_sha" main 2>/dev/null || true)
+		fi
+	fi
+
+	if [ -n "$base" ]; then
+		git diff --name-only --diff-filter=ACMR "$base" "$local_sha" -- src >> "$raw_changed"
+	else
+		check_all=1
+	fi
+done
+
+if [ "$check_all" -eq 0 ] && [ -s "$raw_changed" ]; then
+	sort -u "$raw_changed" > "$tmp_dir/changed_sorted"
+	while IFS= read -r path; do
+		[ -z "$path" ] && continue
+		if is_impl_file "$path"; then
+			if [ -f "$path" ]; then
+				printf '%s\n' "$path" >> "$raw_targets"
+			fi
+		elif is_header_file "$path"; then
+			header_rel="${path#src/}"
+			includers=$(grep -rlF -- "$header_rel" src 2>/dev/null || true)
+			found_impl=0
+			if [ -n "$includers" ]; then
+				printf '%s\n' "$includers" > "$includers_file"
+				while IFS= read -r inc; do
+					if [ -n "$inc" ] && is_impl_file "$inc" && [ -f "$inc" ]; then
+						printf '%s\n' "$inc" >> "$raw_targets"
+						found_impl=1
+					fi
+				done < "$includers_file"
+			fi
+			if [ "$found_impl" -eq 0 ]; then
+				check_all=1
+			fi
+		fi
+	done < "$tmp_dir/changed_sorted"
+fi
+
+if [ "$check_all" -eq 1 ]; then
+	list_all_src_impls > "$targets_file"
+elif [ -s "$raw_targets" ]; then
+	sort -u "$raw_targets" | grep -v '^$' > "$targets_file" || true
+else
+	: > "$targets_file"
+fi
+
+if [ ! -s "$targets_file" ]; then
+	exit 0
+fi
+
+if ! clang_tidy_bin=$(resolve_clang_tidy); then
+	printf 'error: clang-tidy is required to push src/ C/C++ changes; install clang-tidy on PATH or bypass with git push --no-verify\n' >&2
+	exit 1
+fi
+
+if ! build_dir=$(resolve_build_dir); then
+	printf 'error: no build directory with compile_commands.json found for clang-tidy\n' >&2
+	printf 'hint: run "cmake --preset debug" or "cmake --preset ci", set RIGHTSTAMP_CLANG_TIDY_BUILD_DIR, or bypass with git push --no-verify\n' >&2
+	exit 1
+fi
+
+if command -v cygpath >/dev/null 2>&1; then
+	repo_root=$(cygpath -m "$(pwd)")
+else
+	repo_root=$(pwd)
+fi
+escaped_root=$(printf '%s\n' "$repo_root" | sed 's/[.[\\*^$()+?{|]/\\&/g; s|/|[/\\\\]|g')
+header_filter="^${escaped_root}[/\\\\]src[/\\\\].*"
+
+extra_checks=""
+if grep -Eiq 'cl(\.exe)?("|[[:space:]])' "${build_dir}/compile_commands.json"; then
+	# Suppress checks that trigger false positives on MSVC STL and Win32 SDK headers while
+	# keeping them enabled in .clang-tidy for Linux/macOS/Clang CI.
+	extra_checks="-bugprone-exception-escape,-bugprone-signed-bitwise,-bugprone-implicit-widening-of-multiplication-result"
+fi
+
+{
+	git diff --name-only -- src
+	git diff --cached --name-only -- src
+} | sort -u > "$dirty_file"
+dirty_hit=$(comm -12 "$targets_file" "$dirty_file" 2>/dev/null || true)
+if [ -n "$dirty_hit" ]; then
+	printf 'pre-push: warning: clang-tidy reads working-tree files, and these target file(s) have uncommitted changes:\n' >&2
+	printf '%s\n' "$dirty_hit" | sed 's/^/  /' >&2
+fi
+
+target_count=$(wc -l < "$targets_file" | tr -d '[:space:]')
+if [ -n "${RIGHTSTAMP_CLANG_TIDY_JOBS:-}" ]; then
+	jobs="$RIGHTSTAMP_CLANG_TIDY_JOBS"
+elif command -v nproc >/dev/null 2>&1; then
+	jobs=$(nproc)
+elif command -v sysctl >/dev/null 2>&1; then
+	jobs=$(sysctl -n hw.ncpu 2>/dev/null || printf '4\n')
+else
+	jobs=4
+fi
+case "$jobs" in
+	''|*[!0-9]*|0) jobs=4 ;;
+esac
+if [ "$jobs" -gt 16 ]; then
+	jobs=16
+fi
+if [ "$jobs" -gt "$target_count" ]; then
+	jobs="$target_count"
+fi
+
+printf 'pre-push: running clang-tidy on %s file(s) using %s (jobs=%s)...\n' "$target_count" "$build_dir" "$jobs"
+
+tidy_status=0
+if [ -n "$extra_checks" ]; then
+	tr '\n' '\0' < "$targets_file" | xargs -0 -P "$jobs" -n 1 \
+		"$clang_tidy_bin" -p "$build_dir" --header-filter="$header_filter" \
+		--checks="$extra_checks" --warnings-as-errors='*' || tidy_status=$?
+else
+	tr '\n' '\0' < "$targets_file" | xargs -0 -P "$jobs" -n 1 \
+		"$clang_tidy_bin" -p "$build_dir" --header-filter="$header_filter" \
+		--warnings-as-errors='*' || tidy_status=$?
+fi
+
+if [ "$tidy_status" -ne 0 ]; then
+	printf 'error: clang-tidy failed; fix the diagnostics above, reconfigure CMake if you added new source files, or bypass with git push --no-verify\n' >&2
+	exit 1
+fi
