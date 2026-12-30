@@ -35,6 +35,7 @@ struct ResolvedStyle {
 	std::vector<CommentStyle> accept;
 	std::size_t preambleBlankLines = 1;
 	std::size_t headerBlankLines = 1;
+	std::vector<std::string> denyTokens;
 };
 
 [[nodiscard]] const std::vector<CommentStyle>& builtinCommentStyles();
@@ -70,7 +71,8 @@ class StyleRegistry {
 		std::optional<std::size_t> headerBlankLines = std::nullopt;
 	};
 
-	[[nodiscard]] std::optional<ResolvedStyle> buildResolvedStyle(const MappingEntry& entry) const;
+	[[nodiscard]] std::optional<ResolvedStyle> buildResolvedStyle(
+	    const MappingEntry& entry, std::optional<std::string_view> lowerExt) const;
 
 	std::size_t defaultPreambleBlankLines = 1;
 	std::size_t defaultHeaderBlankLines = 1;

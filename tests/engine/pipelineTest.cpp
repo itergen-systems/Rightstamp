@@ -248,3 +248,195 @@ TEST_CASE("runPipeline applies migration ForceCurrentOnWrite, dry-run, and error
 		REQUIRE(dir.readFile("assets/icon.xml") == lfsPointer);
 	}
 }
+
+TEST_CASE(
+    "runPipeline blocks comment breakout and control characters via authors and templates", "[engine][security]") {
+	const TempDir dir{"comment_breakout_security"};
+
+	const auto runWithConfig = [&](std::string_view tomlText, std::string_view relPath, std::string_view content,
+	                               std::vector<std::string> authors) {
+		dir.writeFile(relPath, content);
+		auto loaded = rightstamp::config::loadConfigFromString(tomlText);
+		REQUIRE(loaded.hasValue());
+
+		MapHistoryProvider history;
+		history.entries[std::string{relPath}] = rightstamp::git::FileHistory{2026, 2026, std::move(authors), false};
+
+		rightstamp::engine::PipelineOptions opts;
+		opts.repoRoot = dir.path;
+		opts.workingDir = dir.path;
+		opts.mode = rightstamp::engine::RunMode::Fix;
+		opts.currentYearOverride = 2026;
+
+		const std::vector<std::string> files{std::string{relPath}};
+		auto res = rightstamp::engine::runPipeline(loaded.value(), history, opts, files);
+		REQUIRE(res.hasValue());
+		return std::move(res).value();
+	};
+
+	SECTION("rejects ?> in PHP line comments for both .php and extensionless <?php scripts") {
+		constexpr std::string_view tomlText = R"toml(
+[[license]]
+name = "default"
+includes = ["**/*"]
+text = "Copyright (c) 2026 {{ authors }}"
+
+[[style]]
+extensions = ["php"]
+filenames = ["console"]
+style = "doubleslash"
+)toml";
+		constexpr std::string_view phpFile = "<?php\n$secret = 'pw';\n";
+		const auto phpRes = runWithConfig(tomlText, "src/index.php", phpFile, {"Eve ?>"});
+		REQUIRE(phpRes.errors == 1);
+		REQUIRE(phpRes.updated == 0);
+		REQUIRE(dir.readFile("src/index.php") == phpFile);
+
+		constexpr std::string_view cliFile = "#!/usr/bin/env php\n<?php\necho 'secret';\n";
+		const auto cliRes = runWithConfig(tomlText, "bin/console", cliFile, {"Eve ?>"});
+		REQUIRE(cliRes.errors == 1);
+		REQUIRE(cliRes.updated == 0);
+		REQUIRE(dir.readFile("bin/console") == cliFile);
+	}
+
+	SECTION("rejects /* in Rust block comments while allowing it in Rust doubleslash") {
+		constexpr std::string_view rsFile = "fn main() {}\n";
+
+		constexpr std::string_view slashstarToml = R"toml(
+[[license]]
+name = "default"
+includes = ["**/*"]
+text = "Copyright (c) 2026 {{ authors }}"
+)toml";
+		const auto slashRes = runWithConfig(slashstarToml, "src/main.rs", rsFile, {"Eve /*"});
+		REQUIRE(slashRes.errors == 1);
+		REQUIRE(slashRes.updated == 0);
+		REQUIRE(dir.readFile("src/main.rs") == rsFile);
+
+		constexpr std::string_view javadocToml = R"toml(
+[[license]]
+name = "default"
+includes = ["**/*"]
+text = "Copyright (c) 2026 {{ authors }}"
+
+[[style]]
+extensions = ["rs"]
+style = "javadoc"
+)toml";
+		const auto javadocRes = runWithConfig(javadocToml, "src/lib.rs", rsFile, {"Eve /*"});
+		REQUIRE(javadocRes.errors == 1);
+		REQUIRE(javadocRes.updated == 0);
+		REQUIRE(dir.readFile("src/lib.rs") == rsFile);
+
+		constexpr std::string_view lineToml = R"toml(
+[[license]]
+name = "default"
+includes = ["**/*"]
+text = "Copyright (c) 2026 {{ authors }}"
+
+[[style]]
+extensions = ["rs"]
+style = "doubleslash"
+)toml";
+		const auto lineRes = runWithConfig(lineToml, "src/ok.rs", rsFile, {"Eve /*"});
+		REQUIRE(lineRes.errors == 0);
+		REQUIRE(lineRes.updated == 1);
+	}
+
+	SECTION("HTML restricts --!> and <!-- while allowing --- dividers; XML and <?xml files ban --") {
+		constexpr std::string_view authorToml = R"toml(
+[[license]]
+name = "default"
+includes = ["**/*"]
+text = "Copyright (c) 2026 {{ authors }}"
+)toml";
+		constexpr std::string_view dividerToml = R"toml(
+[[license]]
+name = "default"
+includes = ["**/*"]
+text = "Copyright (c) 2026\n---\n{{ authors }}"
+)toml";
+
+		constexpr std::string_view htmlFile = "<!DOCTYPE html>\n<html></html>\n";
+		const auto bangRes = runWithConfig(authorToml, "web/bang.html", htmlFile, {"Eve --!><script>"});
+		REQUIRE(bangRes.errors == 1);
+		REQUIRE(bangRes.updated == 0);
+		REQUIRE(dir.readFile("web/bang.html") == htmlFile);
+
+		const auto openRes = runWithConfig(authorToml, "web/open.html", htmlFile, {"Eve <!--"});
+		REQUIRE(openRes.errors == 1);
+		REQUIRE(openRes.updated == 0);
+		REQUIRE(dir.readFile("web/open.html") == htmlFile);
+
+		const auto dividerOk = runWithConfig(dividerToml, "web/ok.html", htmlFile, {"Alice"});
+		REQUIRE(dividerOk.errors == 0);
+		REQUIRE(dividerOk.updated == 1);
+
+		constexpr std::string_view xmlFile = "<root/>\n";
+		const auto xmlDividerRes = runWithConfig(dividerToml, "config/bad.xml", xmlFile, {"Alice"});
+		REQUIRE(xmlDividerRes.errors == 1);
+		REQUIRE(xmlDividerRes.updated == 0);
+		REQUIRE(dir.readFile("config/bad.xml") == xmlFile);
+
+		const auto xmlAuthorRes = runWithConfig(authorToml, "config/author.xml", xmlFile, {"Eve --"});
+		REQUIRE(xmlAuthorRes.errors == 1);
+		REQUIRE(xmlAuthorRes.updated == 0);
+		REQUIRE(dir.readFile("config/author.xml") == xmlFile);
+
+		constexpr std::string_view xmlPreambleHtml = "<?xml version=\"1.0\"?>\n<html></html>\n";
+		const auto xmlPreambleRes = runWithConfig(dividerToml, "web/xhtml.html", xmlPreambleHtml, {"Alice"});
+		REQUIRE(xmlPreambleRes.errors == 1);
+		REQUIRE(xmlPreambleRes.updated == 0);
+		REQUIRE(dir.readFile("web/xhtml.html") == xmlPreambleHtml);
+	}
+
+	SECTION("rejects \\u in Java block and line comments") {
+		constexpr std::string_view javaFile = "class Main {}\n";
+		constexpr std::string_view blockToml = R"toml(
+[[license]]
+name = "default"
+includes = ["**/*"]
+text = "Copyright (c) 2026 {{ authors }}"
+)toml";
+		const auto blockRes = runWithConfig(blockToml, "src/Main.java", javaFile, {R"(Eve \u000a System.exit(0);)"});
+		REQUIRE(blockRes.errors == 1);
+		REQUIRE(blockRes.updated == 0);
+		REQUIRE(dir.readFile("src/Main.java") == javaFile);
+
+		constexpr std::string_view lineToml = R"toml(
+[[license]]
+name = "default"
+includes = ["**/*"]
+text = "Copyright (c) 2026 {{ authors }}"
+
+[[style]]
+extensions = ["java"]
+style = "doubleslash"
+)toml";
+		const auto lineRes = runWithConfig(lineToml, "src/Line.java", javaFile, {R"(Eve \u000a System.exit(0);)"});
+		REQUIRE(lineRes.errors == 1);
+		REQUIRE(lineRes.updated == 0);
+		REQUIRE(dir.readFile("src/Line.java") == javaFile);
+	}
+
+	SECTION("rejects ESC and bidi control characters in author names") {
+		constexpr std::string_view tomlText = R"toml(
+[[license]]
+name = "default"
+includes = ["**/*"]
+text = "Copyright (c) 2026 {{ authors }}"
+)toml";
+		constexpr std::string_view cppFile = "int x = 0;\n";
+		const auto escRes = runWithConfig(tomlText, "src/esc.cpp", cppFile, {"\x1B[31mEve"});
+		REQUIRE(escRes.errors == 1);
+		REQUIRE(escRes.updated == 0);
+		REQUIRE(dir.readFile("src/esc.cpp") == cppFile);
+
+		const auto bidiRes = runWithConfig(tomlText, "src/bidi.cpp", cppFile,
+		    {"\xE2\x80\xAE"
+		     "Eve"});
+		REQUIRE(bidiRes.errors == 1);
+		REQUIRE(bidiRes.updated == 0);
+		REQUIRE(dir.readFile("src/bidi.cpp") == cppFile);
+	}
+}

@@ -282,6 +282,7 @@ PreambleSpan scanPreamble(std::string_view text, std::size_t startOffset, Preamb
 
 		// 2. PHP open tag (`<?php` on its own line)
 		if (isStandalonePhpOpenTag(line.content)) {
+			span.hasPhpOpenTag = true;
 			span.endOffset = line.contentEnd;
 			pos = line.nextLineStart;
 			++lineIndex;
@@ -290,6 +291,7 @@ PreambleSpan scanPreamble(std::string_view text, std::size_t startOffset, Preamb
 
 		// 3. XML declaration (`<?xml ... ?>`)
 		if (auto xmlEnd = matchDelimitedTag(text, pos, "<?xml", "?>", true); xmlEnd.has_value()) {
+			span.hasXmlDeclaration = true;
 			span.endOffset = *xmlEnd;
 			pos = advancePastLineEnding(text, *xmlEnd);
 			++lineIndex;

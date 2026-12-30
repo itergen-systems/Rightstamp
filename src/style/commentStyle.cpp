@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string>
@@ -267,6 +268,144 @@ std::optional<ExtractedComment> tryExtractLineComment(
 	return extracted;
 }
 
+std::string formatCodePoint(std::uint32_t codePoint) {
+	constexpr std::string_view hexDigits = "0123456789ABCDEF";
+	std::string hex;
+	std::uint32_t value = codePoint;
+	while (value != 0U || hex.size() < 4U) {
+		hex.push_back(hexDigits[value & 0x0FU]);
+		value >>= 4U;
+	}
+	std::ranges::reverse(hex);
+	return "U+" + hex;
+}
+
+bool isBidiControl(std::uint32_t codePoint) noexcept {
+	return codePoint == 0x061CU || codePoint == 0x200EU || codePoint == 0x200FU ||
+	    (codePoint >= 0x202AU && codePoint <= 0x202EU) || (codePoint >= 0x2066U && codePoint <= 0x2069U);
+}
+
+struct DecodedUtf8 {
+	std::uint32_t codePoint = 0;
+	std::size_t length = 1;
+	bool valid = false;
+};
+
+bool isUtf8Continuation(std::uint32_t byte) noexcept {
+	return (byte & 0xC0U) == 0x80U;
+}
+
+std::uint32_t byteAt(std::string_view text, std::size_t pos) noexcept {
+	return static_cast<std::uint32_t>(static_cast<unsigned char>(text[pos]));
+}
+
+DecodedUtf8 decodeUtf8TwoByte(std::string_view text, std::size_t pos, std::uint32_t b0) noexcept {
+	if (pos + 1 >= text.size()) {
+		return {};
+	}
+	const std::uint32_t b1 = byteAt(text, pos + 1);
+	if (!isUtf8Continuation(b1)) {
+		return {};
+	}
+	const std::uint32_t cp = ((b0 & 0x1FU) << 6U) | (b1 & 0x3FU);
+	if (cp < 0x80U) {
+		return {};
+	}
+	return DecodedUtf8{.codePoint = cp, .length = 2, .valid = true};
+}
+
+DecodedUtf8 decodeUtf8ThreeByte(std::string_view text, std::size_t pos, std::uint32_t b0) noexcept {
+	if (pos + 2 >= text.size()) {
+		return {};
+	}
+	const std::uint32_t b1 = byteAt(text, pos + 1);
+	const std::uint32_t b2 = byteAt(text, pos + 2);
+	if (!isUtf8Continuation(b1) || !isUtf8Continuation(b2)) {
+		return {};
+	}
+	const std::uint32_t cp = ((b0 & 0x0FU) << 12U) | ((b1 & 0x3FU) << 6U) | (b2 & 0x3FU);
+	if (cp < 0x800U || (cp >= 0xD800U && cp <= 0xDFFFU)) {
+		return {};
+	}
+	return DecodedUtf8{.codePoint = cp, .length = 3, .valid = true};
+}
+
+DecodedUtf8 decodeUtf8FourByte(std::string_view text, std::size_t pos, std::uint32_t b0) noexcept {
+	if (pos + 3 >= text.size()) {
+		return {};
+	}
+	const std::uint32_t b1 = byteAt(text, pos + 1);
+	const std::uint32_t b2 = byteAt(text, pos + 2);
+	const std::uint32_t b3 = byteAt(text, pos + 3);
+	if (!isUtf8Continuation(b1) || !isUtf8Continuation(b2) || !isUtf8Continuation(b3)) {
+		return {};
+	}
+	const std::uint32_t cp = ((b0 & 0x07U) << 18U) | ((b1 & 0x3FU) << 12U) | ((b2 & 0x3FU) << 6U) | (b3 & 0x3FU);
+	if (cp < 0x10000U || cp > 0x10FFFFU) {
+		return {};
+	}
+	return DecodedUtf8{.codePoint = cp, .length = 4, .valid = true};
+}
+
+DecodedUtf8 decodeUtf8At(std::string_view text, std::size_t pos) noexcept {
+	const std::uint32_t b0 = byteAt(text, pos);
+	if (b0 < 0x80U) {
+		return DecodedUtf8{.codePoint = b0, .length = 1, .valid = true};
+	}
+	if ((b0 & 0xE0U) == 0xC0U) {
+		return decodeUtf8TwoByte(text, pos, b0);
+	}
+	if ((b0 & 0xF0U) == 0xE0U) {
+		return decodeUtf8ThreeByte(text, pos, b0);
+	}
+	if ((b0 & 0xF8U) == 0xF0U) {
+		return decodeUtf8FourByte(text, pos, b0);
+	}
+	return {};
+}
+
+std::optional<std::string> findCharacterHazard(std::string_view headerText) {
+	std::size_t pos = 0;
+	while (pos < headerText.size()) {
+		const DecodedUtf8 decoded = decodeUtf8At(headerText, pos);
+		if (!decoded.valid) {
+			pos += decoded.length;
+			continue;
+		}
+
+		const std::uint32_t cp = decoded.codePoint;
+		if (cp == 0x00U) {
+			return "a NUL byte";
+		}
+		// format() splits on '\n' only. Anything else a language may read as a line break would
+		// end a line comment part-way through the text.
+		if (cp == 0x0DU) {
+			if (pos + 1 < headerText.size() && headerText[pos + 1] == '\n') {
+				pos += 2;
+				continue;
+			}
+			return "a bare carriage return";
+		}
+		if (cp == 0x09U || cp == 0x0AU) {
+			pos += decoded.length;
+			continue;
+		}
+		if (cp < 0x20U || cp == 0x7FU || (cp >= 0x80U && cp <= 0x9FU)) {
+			return "a control character (" + formatCodePoint(cp) + ")";
+		}
+		if (cp == 0x2028U || cp == 0x2029U) {
+			return "a Unicode line or paragraph separator";
+		}
+		if (isBidiControl(cp)) {
+			return "a Unicode bidirectional control character (" + formatCodePoint(cp) + ")";
+		}
+
+		pos += decoded.length;
+	}
+
+	return std::nullopt;
+}
+
 } // namespace
 
 std::string CommentStyle::format(std::string_view headerText, std::string_view lineEnding) const {
@@ -327,38 +466,50 @@ std::string CommentStyle::format(std::string_view headerText, std::string_view l
 	return out;
 }
 
-std::optional<std::string> CommentStyle::headerTextHazard(std::string_view headerText) const {
-	if (headerText.find('\0') != std::string_view::npos) {
-		return "a NUL byte";
+std::optional<std::string> CommentStyle::headerTextHazard(
+    std::string_view headerText, std::span<const std::string> denyTokens) const {
+	if (const auto charHazard = findCharacterHazard(headerText); charHazard.has_value()) {
+		return charHazard;
 	}
 
-	// format() splits on '\n' only. Anything else a language may read as a line break would end
-	// a line comment part-way through the text.
-	for (std::size_t i = 0; i < headerText.size(); ++i) {
-		if (headerText[i] == '\r' && (i + 1 >= headerText.size() || headerText[i + 1] != '\n')) {
-			return "a bare carriage return";
+	if (!isBlock() && denyTokens.empty()) {
+		return std::nullopt;
+	}
+
+	// The checks run on the formatted result, because a terminator or disallowed sequence can
+	// also be assembled from the line prefix and the text (prefix "*" followed by a line
+	// starting with "/").
+	const std::string formatted = format(headerText, "\n");
+	std::string_view checkRegion = formatted;
+
+	if (isBlock()) {
+		const std::string_view closeToken = trimHorizontal(close);
+		if (!closeToken.empty()) {
+			const std::size_t expectedPos = formatted.size() - close.size() + close.find(closeToken);
+			if (formatted.find(closeToken, open.size()) != expectedPos) {
+				return "the comment terminator '" + std::string{closeToken} + "'";
+			}
+		}
+
+		checkRegion = std::string_view{formatted}.substr(open.size(), formatted.size() - open.size() - close.size());
+		// HTML5 closes comments on "--!>" and treats "<!--" specially inside comments; bare "--"
+		// is left to language-specific deny tokens so HTML headers may keep decorative dividers
+		// while XML files ban "--".
+		if (trimHorizontal(open) == "<!--" || closeToken == "-->") {
+			for (const std::string_view htmlToken : {"--!>", "<!--"}) {
+				if (checkRegion.find(htmlToken) != std::string_view::npos) {
+					return "the disallowed sequence '" + std::string{htmlToken} + "'";
+				}
+			}
 		}
 	}
-	if (headerText.find("\xE2\x80\xA8") != std::string_view::npos ||
-	    headerText.find("\xE2\x80\xA9") != std::string_view::npos) {
-		return "a Unicode line or paragraph separator";
+
+	for (const std::string& token : denyTokens) {
+		if (!token.empty() && checkRegion.find(token) != std::string_view::npos) {
+			return "the disallowed sequence '" + token + "'";
+		}
 	}
 
-	if (!isBlock()) {
-		return std::nullopt;
-	}
-
-	// The check runs on the formatted result, because a terminator can also be assembled from
-	// the line prefix and the text (prefix "*" followed by a line starting with "/").
-	const std::string_view closeToken = trimHorizontal(close);
-	if (closeToken.empty()) {
-		return std::nullopt;
-	}
-	const std::string formatted = format(headerText, "\n");
-	const std::size_t expectedPos = formatted.size() - close.size() + close.find(closeToken);
-	if (formatted.find(closeToken, open.size()) != expectedPos) {
-		return "the comment terminator '" + std::string{closeToken} + "'";
-	}
 	return std::nullopt;
 }
 

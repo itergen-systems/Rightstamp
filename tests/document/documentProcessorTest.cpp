@@ -38,17 +38,17 @@ ResolvedStyle cFamilyStyle() {
 	const CommentStyle slashstar{"slashstar", "/*", " * ", " */"};
 	const CommentStyle javadoc{"javadoc", "/**", " * ", " */"};
 	const CommentStyle doubleslash{"doubleslash", "", "// ", ""};
-	return ResolvedStyle{slashstar, {slashstar, javadoc, doubleslash}};
+	return ResolvedStyle{.primary = slashstar, .accept = {slashstar, javadoc, doubleslash}, .denyTokens = {}};
 }
 
 ResolvedStyle hashStyle() {
 	const CommentStyle hash{"hash", "", "# ", ""};
-	return ResolvedStyle{hash, {hash}};
+	return ResolvedStyle{.primary = hash, .accept = {hash}, .denyTokens = {}};
 }
 
 ResolvedStyle htmlStyle() {
 	const CommentStyle html{"html", "<!--", "  ", "-->"};
-	return ResolvedStyle{html, {html}};
+	return ResolvedStyle{.primary = html, .accept = {html}, .denyTokens = {}};
 }
 
 } // namespace
@@ -487,9 +487,9 @@ TEST_CASE("processDocument handles configurable preambleBlankLines and framed li
 
 		// Intentionally put plain "hash" before "hash_closed" in accept to ensure exact matches still stay Unchanged.
 		const ResolvedStyle closedStyle{
-		    .primary = hashClosed, .accept = {hashPlain, hashClosed}, .preambleBlankLines = 0};
+		    .primary = hashClosed, .accept = {hashPlain, hashClosed}, .preambleBlankLines = 0, .denyTokens = {}};
 		const ResolvedStyle framedStyle{
-		    .primary = hashFramed, .accept = {hashFramed, hashPlain}, .preambleBlankLines = 0};
+		    .primary = hashFramed, .accept = {hashFramed, hashPlain}, .preambleBlankLines = 0, .denyTokens = {}};
 
 		constexpr std::string_view exactClosed = "# === Example Project (File) ===\n"
 		                                         "#\n"
@@ -798,8 +798,11 @@ TEST_CASE("processDocument handles configurable headerBlankLines across all path
 		const CommentStyle hashFramed{
 		    .name = "hash_framed", .open = "", .line = "# ", .close = "", .padTop = true, .padBottom = true};
 		const CommentStyle hashPlain{.name = "hash", .open = "", .line = "# ", .close = ""};
-		const ResolvedStyle framedTwo{
-		    .primary = hashFramed, .accept = {hashFramed, hashPlain}, .preambleBlankLines = 0, .headerBlankLines = 2};
+		const ResolvedStyle framedTwo{.primary = hashFramed,
+		    .accept = {hashFramed, hashPlain},
+		    .preambleBlankLines = 0,
+		    .headerBlankLines = 2,
+		    .denyTokens = {}};
 
 		constexpr std::string_view scriptWithComment = "#!/bin/sh\n"
 		                                               "# Run checks\n"

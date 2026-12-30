@@ -25,6 +25,8 @@ namespace rightstamp::document {
 struct PreambleSpan {
 	std::size_t startOffset = 0;
 	std::size_t endOffset = 0;
+	bool hasPhpOpenTag = false;
+	bool hasXmlDeclaration = false;
 
 	[[nodiscard]] bool hasPreamble() const noexcept {
 		return endOffset > startOffset;
