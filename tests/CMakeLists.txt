@@ -86,6 +86,7 @@ rightstamp_add_test_suite(rightstamp_self_tests
 
 rightstamp_add_test_suite(rightstamp_engine_tests
 	SOURCES
+		atomicFileWriterTest.cpp
 		pipelineTest.cpp
 	LIBS
 		rightstamp::engine
