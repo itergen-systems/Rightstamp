@@ -14,6 +14,8 @@
 # limitations under the License.
 
 add_library(rightstamp_util STATIC
+	confinedFileReader.cpp
+	confinedFileReader.hpp
 	pathUtil.cpp
 	pathUtil.hpp
 	processRunner.cpp

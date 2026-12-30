@@ -84,7 +84,7 @@ owner = "Override Owner"
 - `includes` *(required `string[]`, non-empty)*: Glob or `regex:` patterns matching repository-relative paths.
 - `excludes` *(optional `string[]`)*: Scope-level exclusions.
 - `text` *(optional `string`)*: Inline licence template text.
-- `file` *(optional `string`)*: Path to a template file resolved relative to the config file. Mutually exclusive with `text`; exactly one of `text` or `file` is required.
+- `file` *(optional `string`)*: Relative path to a regular licence template file confined within the config file's directory (absolute paths, parent-directory escapes outside the config directory, and symlinks are rejected). Mutually exclusive with `text`; exactly one of `text` or `file` is required.
 - `replaces` *(optional `string[]`)*: RE2 regex patterns identifying legacy or existing headers to replace in place (tested against both raw and comment-stripped text).
 - `props` *(optional table)*: Per-licence property overrides merged over top-level `[props]`.
 
