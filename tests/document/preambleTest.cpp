@@ -61,16 +61,23 @@ TEST_CASE("scanPreamble detects single and stacked language preambles", "[docume
 		constexpr std::string_view phpText = "<?php\n\nnamespace App;\n";
 		const auto phpSpan = scanPreamble(phpText);
 		REQUIRE(phpSpan.hasPreamble());
+		REQUIRE(phpSpan.hasPhpOpenTag);
+		REQUIRE_FALSE(phpSpan.hasXmlDeclaration);
 		REQUIRE(phpText.substr(phpSpan.startOffset, phpSpan.endOffset - phpSpan.startOffset) == "<?php");
 
 		constexpr std::string_view cliPhp = "#!/usr/bin/env php\n<?php\necho 1;\n";
 		const auto cliSpan = scanPreamble(cliPhp);
 		REQUIRE(cliSpan.hasPreamble());
+		REQUIRE(cliSpan.hasPhpOpenTag);
+		REQUIRE_FALSE(cliSpan.hasXmlDeclaration);
 		REQUIRE(
 		    cliPhp.substr(cliSpan.startOffset, cliSpan.endOffset - cliSpan.startOffset) == "#!/usr/bin/env php\n<?php");
 
 		// Inline PHP with code on the same line is not treated as a standalone preamble line
-		REQUIRE_FALSE(scanPreamble("<?php echo 1; ?>\n").hasPreamble());
+		const auto inlinePhpSpan = scanPreamble("<?php echo 1; ?>\n");
+		REQUIRE_FALSE(inlinePhpSpan.hasPreamble());
+		REQUIRE_FALSE(inlinePhpSpan.hasPhpOpenTag);
+		REQUIRE_FALSE(inlinePhpSpan.hasXmlDeclaration);
 	}
 
 	SECTION("XML declaration and multi-line DOCTYPE stacked") {
@@ -81,10 +88,17 @@ TEST_CASE("scanPreamble detects single and stacked language preambles", "[docume
 		                                   "<html></html>\n";
 		const auto span = scanPreamble(xhtml);
 		REQUIRE(span.hasPreamble());
+		REQUIRE(span.hasXmlDeclaration);
+		REQUIRE_FALSE(span.hasPhpOpenTag);
 		REQUIRE(xhtml.substr(span.startOffset, span.endOffset - span.startOffset) ==
 		    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
 		    "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\"\n"
 		    "  \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">");
+
+		const auto doctypeOnly = scanPreamble("<!DOCTYPE html>\n<html></html>\n");
+		REQUIRE(doctypeOnly.hasPreamble());
+		REQUIRE_FALSE(doctypeOnly.hasXmlDeclaration);
+		REQUIRE_FALSE(doctypeOnly.hasPhpOpenTag);
 	}
 
 	SECTION("Go build tags stacked") {

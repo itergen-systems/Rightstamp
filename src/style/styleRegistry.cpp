@@ -58,6 +58,85 @@ std::optional<std::string> extractLowerExtension(std::string_view basename) {
 	return toLowerAscii(basename.substr(dotPos + 1));
 }
 
+std::string_view trimHorizontal(std::string_view text) {
+	while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+		text.remove_prefix(1);
+	}
+	while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+		text.remove_suffix(1);
+	}
+	return text;
+}
+
+void appendUnique(std::vector<std::string>& tokens, std::string_view token) {
+	if (!token.empty() && std::ranges::find(tokens, token) == tokens.end()) {
+		tokens.emplace_back(token);
+	}
+}
+
+bool containsExt(std::string_view ext, std::initializer_list<std::string_view> list) {
+	return std::ranges::find(list, ext) != list.end();
+}
+
+bool isPhpExtension(std::string_view ext) {
+	return containsExt(ext, {"php", "phtml", "pht", "phps", "phar", "php3", "php4", "php5", "php7", "php8"});
+}
+
+bool isNestingBlockExtension(std::string_view ext) {
+	return containsExt(ext,
+	    {"rs", "swift", "kt", "kts", "scala", "dart", "hs", "ml", "mli", "fs", "fsi", "fsx", "sml", "d", "jl", "lisp",
+	        "cl"});
+}
+
+bool isXmlExtension(std::string_view ext) {
+	return containsExt(ext, {"xml", "xhtml", "xsd", "xsl", "xslt", "svg", "xaml", "csproj", "plist", "resx"});
+}
+
+bool isHtmlExtension(std::string_view ext) {
+	return containsExt(ext, {"html", "htm", "vue", "svelte"});
+}
+
+bool isJvmUnicodeEscapeExtension(std::string_view ext) {
+	return containsExt(ext, {"java", "groovy", "gradle", "scala"});
+}
+
+std::vector<std::string> computeLanguageDenyTokens(
+    std::optional<std::string_view> lowerExt, const CommentStyle& primary) {
+	std::vector<std::string> tokens;
+	if (!lowerExt.has_value()) {
+		return tokens;
+	}
+
+	const std::string_view ext = *lowerExt;
+	if (isPhpExtension(ext)) {
+		appendUnique(tokens, "?>");
+	}
+
+	if (isNestingBlockExtension(ext) && primary.isBlock()) {
+		const std::string_view openToken = trimHorizontal(primary.open);
+		if (openToken.starts_with("/*")) {
+			appendUnique(tokens, "/*");
+		} else if (!openToken.empty()) {
+			appendUnique(tokens, openToken);
+		}
+	}
+
+	if (primary.isBlock()) {
+		if (isXmlExtension(ext)) {
+			appendUnique(tokens, "--");
+		} else if (isHtmlExtension(ext)) {
+			appendUnique(tokens, "--!>");
+			appendUnique(tokens, "<!--");
+		}
+	}
+
+	if (isJvmUnicodeEscapeExtension(ext)) {
+		appendUnique(tokens, "\\u");
+	}
+
+	return tokens;
+}
+
 } // namespace
 
 const std::vector<CommentStyle>& builtinCommentStyles() {
@@ -167,7 +246,8 @@ std::optional<CommentStyle> StyleRegistry::findStyleDefinition(std::string_view 
 	return it->second;
 }
 
-std::optional<ResolvedStyle> StyleRegistry::buildResolvedStyle(const MappingEntry& entry) const {
+std::optional<ResolvedStyle> StyleRegistry::buildResolvedStyle(
+    const MappingEntry& entry, std::optional<std::string_view> lowerExt) const {
 	auto primary = findStyleDefinition(entry.primaryName);
 	if (!primary.has_value()) {
 		return std::nullopt;
@@ -177,6 +257,7 @@ std::optional<ResolvedStyle> StyleRegistry::buildResolvedStyle(const MappingEntr
 	resolved.primary = std::move(*primary);
 	resolved.preambleBlankLines = entry.preambleBlankLines.value_or(defaultPreambleBlankLines);
 	resolved.headerBlankLines = entry.headerBlankLines.value_or(defaultHeaderBlankLines);
+	resolved.denyTokens = computeLanguageDenyTokens(lowerExt, resolved.primary);
 
 	for (const std::string& name : entry.acceptNames) {
 		if (auto def = findStyleDefinition(name); def.has_value()) {
@@ -206,21 +287,23 @@ std::optional<ResolvedStyle> StyleRegistry::resolveForPath(std::string_view repo
 
 	const std::string_view basename = extractBasename(normalized);
 	const auto ext = extractLowerExtension(basename);
+	const std::optional<std::string_view> extView =
+	    ext.has_value() ? std::optional<std::string_view>{*ext} : std::nullopt;
 
 	if (const auto it = userFilenames.find(basename); it != userFilenames.end()) {
-		return buildResolvedStyle(it->second);
+		return buildResolvedStyle(it->second, extView);
 	}
 	if (ext.has_value()) {
 		if (const auto it = userExtensions.find(*ext); it != userExtensions.end()) {
-			return buildResolvedStyle(it->second);
+			return buildResolvedStyle(it->second, extView);
 		}
 	}
 	if (const auto it = builtinFilenames.find(basename); it != builtinFilenames.end()) {
-		return buildResolvedStyle(it->second);
+		return buildResolvedStyle(it->second, extView);
 	}
 	if (ext.has_value()) {
 		if (const auto it = builtinExtensions.find(*ext); it != builtinExtensions.end()) {
-			return buildResolvedStyle(it->second);
+			return buildResolvedStyle(it->second, extView);
 		}
 	}
 

@@ -27,6 +27,7 @@
 #include "templating/templateEngine.hpp"
 #include "util/pathUtil.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -45,6 +46,13 @@ namespace rightstamp::engine {
 namespace {
 
 constexpr std::size_t bulkPreloadThreshold = 16;
+constexpr std::string_view utf8Bom = "\xEF\xBB\xBF";
+
+void appendUniqueDenyToken(std::vector<std::string>& denyTokens, std::string_view token) {
+	if (std::ranges::find(denyTokens, token) == denyTokens.end()) {
+		denyTokens.emplace_back(token);
+	}
+}
 
 std::filesystem::path normalizeExistingRoot(const std::filesystem::path& path) {
 	std::error_code ec;
@@ -281,7 +289,8 @@ util::Result<document::DocumentResult, std::string> evaluateDocumentPass(const F
 
 	// The rendered text can carry values taken from git history or from the file itself. Writing
 	// one that ends the comment early would turn the rest of the header into live code.
-	if (const auto hazard = resolvedStyle.primary.headerTextHazard(rendered.value()); hazard.has_value()) {
+	if (const auto hazard = resolvedStyle.primary.headerTextHazard(rendered.value(), resolvedStyle.denyTokens);
+	    hazard.has_value()) {
 		return util::Result<document::DocumentResult, std::string>::err("rendered header contains " + *hazard +
 		    ", which cannot be written safely in comment style '" + resolvedStyle.primary.name +
 		    "' (check the values the template prints, such as authors, originalComment and filepath)");
@@ -363,10 +372,19 @@ void processSingleFile(const FileExecutionContext& ctx, const std::string& relPa
 	const git::FileHistory& history = historyRes.value();
 	const std::vector<std::string> authors = git::resolveAuthors(history, *ctx.currentUser);
 	const document::PreambleOptions preambleOptions{.dockerDirectives = document::isDockerfilePath(relPath)};
+	const std::size_t bomOffset = contentRes.value().starts_with(utf8Bom) ? utf8Bom.size() : 0;
+	const document::PreambleSpan preamble = document::scanPreamble(contentRes.value(), bomOffset, preambleOptions);
+	style::ResolvedStyle effectiveStyle = *resolvedStyle;
+	if (preamble.hasPhpOpenTag) {
+		appendUniqueDenyToken(effectiveStyle.denyTokens, "?>");
+	}
+	if (preamble.hasXmlDeclaration && effectiveStyle.primary.isBlock()) {
+		appendUniqueDenyToken(effectiveStyle.denyTokens, "--");
+	}
 	const std::optional<std::string> originalComment =
-	    document::extractOriginalComment(contentRes.value(), resolvedStyle->accept, preambleOptions);
+	    document::extractOriginalComment(contentRes.value(), effectiveStyle.accept, preambleOptions);
 
-	auto docRes = evaluateDocumentPass(ctx, relPath, contentRes.value(), *resolvedStyle, license, compiledTemplate,
+	auto docRes = evaluateDocumentPass(ctx, relPath, contentRes.value(), effectiveStyle, license, compiledTemplate,
 	    mergedProps, history, authors, originalComment, preambleOptions, git::YearMode::CheckOrClean);
 	if (!docRes) {
 		recordReport(summary, relPath, FileStatus::Error, docRes.error());
@@ -386,7 +404,7 @@ void processSingleFile(const FileExecutionContext& ctx, const std::string& relPa
 	std::string finalContent = std::move(docRes.value().content);
 	if (!history.hasLocalChanges && history.firstCommitYear.has_value()) {
 		auto writePass =
-		    evaluateDocumentPass(ctx, relPath, contentRes.value(), *resolvedStyle, license, compiledTemplate,
+		    evaluateDocumentPass(ctx, relPath, contentRes.value(), effectiveStyle, license, compiledTemplate,
 		        mergedProps, history, authors, originalComment, preambleOptions, git::YearMode::ForceCurrentOnWrite);
 		if (!writePass) {
 			recordReport(summary, relPath, FileStatus::Error, writePass.error());

@@ -19,9 +19,11 @@
 
 #include "style/commentStyle.hpp"
 
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using rightstamp::style::CommentStyle;
@@ -339,5 +341,166 @@ TEST_CASE("CommentStyle rejects header text that would end the comment early", "
 		REQUIRE(hash.headerTextHazard("Authors: A\xE2\x80\xA8import os").has_value());
 		REQUIRE(hash.headerTextHazard("Authors: A\xE2\x80\xA9import os").has_value());
 		REQUIRE(hash.headerTextHazard(std::string_view{"a\0b", 3}).has_value());
+	}
+
+	SECTION("ASCII C0, DEL, UTF-8 C1, and all 12 Unicode bidi controls are rejected") {
+		const std::vector<std::pair<std::string_view, std::string_view>> controls{
+		    {"\x07", "U+0007"},
+		    {"\x08", "U+0008"},
+		    {"\x0B", "U+000B"},
+		    {"\x0C", "U+000C"},
+		    {"\x1B[31m", "U+001B"},
+		    {"\x7F", "U+007F"},
+		    {"\xC2\x85", "U+0085"},
+		    {"\xC2\x9B", "U+009B"},
+		};
+		for (const auto& [seq, expectedCp] : controls) {
+			const std::string text = "Author: " + std::string{seq} + "Eve";
+			const auto hazard = hash.headerTextHazard(text);
+			REQUIRE(hazard.has_value());
+			REQUIRE(hazard->find(expectedCp) != std::string::npos);
+		}
+
+		const std::vector<std::pair<std::string_view, std::string_view>> bidiControls{
+		    {"\xD8\x9C", "U+061C"},
+		    {"\xE2\x80\x8E", "U+200E"},
+		    {"\xE2\x80\x8F", "U+200F"},
+		    {"\xE2\x80\xAA", "U+202A"},
+		    {"\xE2\x80\xAB", "U+202B"},
+		    {"\xE2\x80\xAC", "U+202C"},
+		    {"\xE2\x80\xAD", "U+202D"},
+		    {"\xE2\x80\xAE", "U+202E"},
+		    {"\xE2\x81\xA6", "U+2066"},
+		    {"\xE2\x81\xA7", "U+2067"},
+		    {"\xE2\x81\xA8", "U+2068"},
+		    {"\xE2\x81\xA9", "U+2069"},
+		};
+		for (const auto& [seq, expectedCp] : bidiControls) {
+			const std::string text = "Author: " + std::string{seq} + "Eve";
+			const auto hazard = slashstar.headerTextHazard(text);
+			REQUIRE(hazard.has_value());
+			REQUIRE(hazard->find(expectedCp) != std::string::npos);
+		}
+	}
+
+	SECTION("valid UTF-8 text, tabs, and CRLF are accepted") {
+		const std::string_view utf8Text = "Copyright \xC2\xA9 2023\xE2\x80\x93"
+		                                  "2026 Ren\xC3\xA9\t\r\n"
+		                                  "\xD9\x85\xD8\xB1\xD8\xAD\xD8\xA8\xD8\xA7 "
+		                                  "\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D "
+		                                  "\xE4\xB8\xAD\xE6\x96\x87 \xF0\x9F\x9A\x80\n";
+		REQUIRE_FALSE(slashstar.headerTextHazard(utf8Text).has_value());
+		REQUIRE_FALSE(html.headerTextHazard(utf8Text).has_value());
+		REQUIRE_FALSE(hash.headerTextHazard(utf8Text).has_value());
+	}
+
+	SECTION("HTML style rejects -->, --!>, and <!-- while allowing decorative -- and ---") {
+		REQUIRE(html.headerTextHazard("x --> y").has_value());
+		REQUIRE(html.headerTextHazard("x --!> y").has_value());
+		REQUIRE(html.headerTextHazard("x <!-- y").has_value());
+		REQUIRE_FALSE(html.headerTextHazard("---\nCopyright (c) 2026\n--").has_value());
+
+		const CommentStyle htmlDashPrefix{.name = "html_dash", .open = "<!--", .line = "-", .close = "-->"};
+		REQUIRE(htmlDashPrefix.headerTextHazard("-!> <script>").has_value());
+
+		const std::vector<std::string> xmlDeny{"--"};
+		REQUIRE(html.headerTextHazard("---", xmlDeny).has_value());
+		REQUIRE(html.headerTextHazard("foo -- bar", xmlDeny).has_value());
+	}
+
+	SECTION("caller deny tokens apply to line styles and block interiors without matching outer delimiters") {
+		const CommentStyle doubleslash{.name = "doubleslash", .open = "", .line = "// ", .close = ""};
+		const CommentStyle javadoc{.name = "javadoc", .open = "/**", .line = " * ", .close = " */"};
+
+		const std::vector<std::string> phpDeny{"?>"};
+		REQUIRE(doubleslash.headerTextHazard("Authors: Eve ?>", phpDeny).has_value());
+		REQUIRE_FALSE(doubleslash.headerTextHazard("Authors: Eve", phpDeny).has_value());
+
+		const std::vector<std::string> jvmDeny{"\\u"};
+		REQUIRE(doubleslash.headerTextHazard("Authors: Eve \\u000a", jvmDeny).has_value());
+
+		const std::vector<std::string> nestDeny{"/*"};
+		REQUIRE_FALSE(slashstar.headerTextHazard("Authors: Alice", nestDeny).has_value());
+		REQUIRE(slashstar.headerTextHazard("Authors: Eve /*", nestDeny).has_value());
+		REQUIRE_FALSE(javadoc.headerTextHazard("Authors: Alice", nestDeny).has_value());
+		REQUIRE(javadoc.headerTextHazard("Authors: Eve /*", nestDeny).has_value());
+	}
+}
+
+TEST_CASE("StyleRegistry populates per-language denyTokens across built-ins and overrides", "[style][security]") {
+	auto registry = StyleRegistry::withDefaults();
+	registry.registerCustomStyle(CommentStyle{.name = "ocaml", .open = "(*", .line = " * ", .close = " *)"});
+
+	const auto hasToken = [](const std::vector<std::string>& tokens, std::string_view needle) {
+		return std::ranges::find(tokens, needle) != tokens.end();
+	};
+
+	const std::vector<std::string> phpExts{"php"};
+	registry.addRule(phpExts, {}, "doubleslash");
+	const std::vector<std::string> phtmlExts{"phtml"};
+	registry.addRule(phtmlExts, {}, "hash");
+	const std::vector<std::string> rsExts{"rs"};
+	registry.addRule(rsExts, {}, "javadoc");
+	const std::vector<std::string> swiftExts{"swift"};
+	registry.addRule(swiftExts, {}, "doubleslash");
+	const std::vector<std::string> mlExts{"ml"};
+	registry.addRule(mlExts, {}, "ocaml");
+	const std::vector<std::string> svgExts{"svg"};
+	registry.addRule(svgExts, {}, "html");
+	const std::vector<std::string> javaExts{"java"};
+	registry.addRule(javaExts, {}, "doubleslash");
+
+	SECTION("PHP files deny ?> across block and line styles") {
+		REQUIRE(hasToken(registry.resolveForPath("src/index.php")->denyTokens, "?>"));
+		REQUIRE(hasToken(registry.resolveForPath("views/page.phtml")->denyTokens, "?>"));
+
+		const auto defaultRegistry = StyleRegistry::withDefaults();
+		REQUIRE(hasToken(defaultRegistry.resolveForPath("src/index.php")->denyTokens, "?>"));
+	}
+
+	SECTION("nesting block languages deny opener in block styles only") {
+		REQUIRE(hasToken(registry.resolveForPath("src/lib.rs")->denyTokens, "/*"));
+		REQUIRE_FALSE(hasToken(registry.resolveForPath("Sources/App.swift")->denyTokens, "/*"));
+		REQUIRE(hasToken(registry.resolveForPath("lib/main.ml")->denyTokens, "(*"));
+
+		const auto defaultRegistry = StyleRegistry::withDefaults();
+		for (const std::string_view path : {"a.rs", "b.swift", "c.kt", "d.kts", "e.scala", "f.dart"}) {
+			REQUIRE(hasToken(defaultRegistry.resolveForPath(path)->denyTokens, "/*"));
+		}
+		REQUIRE_FALSE(hasToken(defaultRegistry.resolveForPath("src/main.cpp")->denyTokens, "/*"));
+	}
+
+	SECTION("HTML restricts --!> and <!-- while XML bans --") {
+		for (const std::string_view htmlPath : {"index.html", "page.htm", "App.vue", "App.svelte"}) {
+			const auto resolved = registry.resolveForPath(htmlPath);
+			REQUIRE(resolved.has_value());
+			const auto& tokens = resolved->denyTokens;
+			REQUIRE(hasToken(tokens, "--!>"));
+			REQUIRE(hasToken(tokens, "<!--"));
+			REQUIRE_FALSE(hasToken(tokens, "--"));
+		}
+		for (const std::string_view xmlPath : {"phpunit.xml", "page.xhtml", "icon.svg"}) {
+			const auto resolved = registry.resolveForPath(xmlPath);
+			REQUIRE(resolved.has_value());
+			REQUIRE(hasToken(resolved->denyTokens, "--"));
+		}
+	}
+
+	SECTION("JVM languages deny \\u across block and line styles") {
+		REQUIRE(hasToken(registry.resolveForPath("src/Main.java")->denyTokens, "\\u"));
+
+		const auto defaultRegistry = StyleRegistry::withDefaults();
+		for (const std::string_view jvmPath : {"Main.java", "Script.groovy", "build.gradle", "App.scala"}) {
+			REQUIRE(hasToken(defaultRegistry.resolveForPath(jvmPath)->denyTokens, "\\u"));
+		}
+		const auto scala = defaultRegistry.resolveForPath("App.scala");
+		REQUIRE(scala.has_value());
+		REQUIRE(hasToken(scala->denyTokens, "/*"));
+		REQUIRE(hasToken(scala->denyTokens, "\\u"));
+
+		const auto kts = defaultRegistry.resolveForPath("build.gradle.kts");
+		REQUIRE(kts.has_value());
+		REQUIRE(hasToken(kts->denyTokens, "/*"));
+		REQUIRE_FALSE(hasToken(kts->denyTokens, "\\u"));
 	}
 }
