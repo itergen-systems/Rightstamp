@@ -31,4 +31,5 @@ target_link_libraries(rightstamp_engine
 		rightstamp::util
 	PRIVATE
 		rightstamp_warnings
+		$<$<PLATFORM_ID:Windows>:bcrypt>
 )
