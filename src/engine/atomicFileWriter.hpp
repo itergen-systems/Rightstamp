@@ -35,6 +35,8 @@ namespace detail {
 
 using TempNameGenerator = std::function<util::Result<std::string, std::string>()>;
 
+[[nodiscard]] util::Result<std::string, std::string> generateRandomTempName();
+
 [[nodiscard]] util::Result<bool, std::string> atomicWriteFileWithNameGenerator(
     const std::filesystem::path& targetPath, std::string_view content, const TempNameGenerator& generateTempName);
 

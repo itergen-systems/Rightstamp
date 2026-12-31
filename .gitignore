@@ -91,6 +91,8 @@ coverage*.xml
 # Logs and temporary files
 *.log
 *.tmp
+.rightstamp.*.tmp
+.rightstamp.tmp.*
 *.temp
 *.bak
 *.backup

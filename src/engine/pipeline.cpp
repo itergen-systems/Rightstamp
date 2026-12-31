@@ -25,16 +25,16 @@
 #include "style/styleRegistry.hpp"
 #include "templating/templateContext.hpp"
 #include "templating/templateEngine.hpp"
+#include "util/confinedFileReader.hpp"
 #include "util/pathUtil.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <filesystem>
-#include <fstream>
 #include <functional>
+#include <iterator>
 #include <optional>
 #include <set>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -49,6 +49,12 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <array>
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/param.h>
+#include <unistd.h>
 #endif
 
 namespace rightstamp::engine {
@@ -77,6 +83,29 @@ std::filesystem::path normalizeExistingRoot(const std::filesystem::path& path) {
 constexpr DWORD reparseTagNameSurrogateBit = 0x20000000UL;
 constexpr DWORD shareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
+class FindHandleGuard {
+  public:
+	explicit FindHandleGuard(HANDLE rawHandle = INVALID_HANDLE_VALUE) noexcept : handle(rawHandle) {}
+
+	~FindHandleGuard() {
+		if (handle != INVALID_HANDLE_VALUE && handle != nullptr) {
+			(void)FindClose(handle);
+		}
+	}
+
+	FindHandleGuard(const FindHandleGuard&) = delete;
+	FindHandleGuard& operator=(const FindHandleGuard&) = delete;
+	FindHandleGuard(FindHandleGuard&&) = delete;
+	FindHandleGuard& operator=(FindHandleGuard&&) = delete;
+
+	[[nodiscard]] bool isValid() const noexcept {
+		return handle != INVALID_HANDLE_VALUE && handle != nullptr;
+	}
+
+  private:
+	HANDLE handle = INVALID_HANDLE_VALUE;
+};
+
 bool isWindowsNameSurrogateReparsePoint(const std::filesystem::path& path) {
 	const std::wstring wide = path.wstring();
 	const DWORD attrs = GetFileAttributesW(wide.c_str());
@@ -97,6 +126,64 @@ bool isWindowsNameSurrogateReparsePoint(const std::filesystem::path& path) {
 	}
 	return (tagInfo.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0UL &&
 	    (tagInfo.ReparseTag & reparseTagNameSurrogateBit) != 0UL;
+}
+
+std::optional<std::filesystem::path> resolveOnDiskLeafName(
+    const std::filesystem::path& resolvedParent, const std::filesystem::path& leaf) {
+	const std::wstring leafWide = leaf.wstring();
+	if (leafWide.empty() || leafWide.find_first_of(L":*?") != std::wstring::npos) {
+		return std::nullopt;
+	}
+
+	std::wstring query = (resolvedParent / leaf).wstring();
+	if (query.size() >= MAX_PATH && !query.starts_with(L"\\\\?\\")) {
+		if (query.starts_with(L"\\\\")) {
+			query = L"\\\\?\\UNC\\" + query.substr(2U);
+		} else {
+			query = L"\\\\?\\" + query;
+		}
+	}
+
+	WIN32_FIND_DATAW findData{};
+	const FindHandleGuard findGuard{
+	    FindFirstFileExW(query.c_str(), FindExInfoBasic, &findData, FindExSearchNameMatch, nullptr, 0U)};
+	if (!findGuard.isValid()) {
+		return std::nullopt;
+	}
+	return std::filesystem::path{std::data(findData.cFileName)};
+}
+#elif defined(__APPLE__)
+std::optional<std::filesystem::path> resolveOnDiskLeafName(
+    const std::filesystem::path& resolvedParent, const std::filesystem::path& leaf) {
+	const std::string fullPath = (resolvedParent / leaf).string();
+	int fd = -1;
+	while (true) {
+		fd = ::open(fullPath.c_str(), O_RDONLY | O_SYMLINK | O_CLOEXEC | O_NONBLOCK);
+		if (fd >= 0 || errno != EINTR) {
+			break;
+		}
+	}
+	if (fd < 0) {
+		return leaf;
+	}
+
+	std::array<char, MAXPATHLEN> pathBuf{};
+	const int rc = ::fcntl(fd, F_GETPATH, pathBuf.data());
+	(void)::close(fd);
+	if (rc == -1) {
+		return leaf;
+	}
+	pathBuf.back() = '\0';
+	const std::filesystem::path actualName = std::filesystem::path{pathBuf.data()}.filename();
+	if (actualName.empty() || actualName == "." || actualName == "..") {
+		return leaf;
+	}
+	return actualName;
+}
+#else
+std::optional<std::filesystem::path> resolveOnDiskLeafName(
+    [[maybe_unused]] const std::filesystem::path& resolvedParent, const std::filesystem::path& leaf) {
+	return leaf;
 }
 #endif
 
@@ -157,7 +244,11 @@ std::optional<std::string> toRepoRelativeIfInside(
 			return std::nullopt;
 		}
 	}
-	const std::filesystem::path resolvedPath = resolvedParent / filename;
+	const auto resolvedLeaf = resolveOnDiskLeafName(resolvedParent, filename);
+	if (!resolvedLeaf.has_value() || resolvedLeaf->empty() || *resolvedLeaf == "." || *resolvedLeaf == "..") {
+		return std::nullopt;
+	}
+	const std::filesystem::path resolvedPath = resolvedParent / *resolvedLeaf;
 
 	const std::filesystem::path rel = resolvedPath.lexically_relative(canonicalRoot);
 	if (rel.empty() || rel.is_absolute()) {
@@ -173,16 +264,7 @@ std::optional<std::string> toRepoRelativeIfInside(
 }
 
 util::Result<std::string, std::string> readBinaryFile(const std::filesystem::path& path) {
-	std::ifstream stream(path, std::ios::binary);
-	if (!stream.is_open()) {
-		return util::Result<std::string, std::string>::err("failed to open file '" + path.string() + "'");
-	}
-	std::ostringstream buffer;
-	buffer << stream.rdbuf();
-	if (stream.bad()) {
-		return util::Result<std::string, std::string>::err("failed to read file '" + path.string() + "'");
-	}
-	return util::Result<std::string, std::string>::ok(buffer.str());
+	return util::readRegularFile(path, false);
 }
 
 void recordReport(PipelineSummary& summary, std::string path, FileStatus status, std::string detail = {}) {
@@ -284,6 +366,13 @@ void resolveSingleExplicitPath(const std::string& rawArg, const std::filesystem:
 		candidate = baseWorkingDir / candidate;
 	}
 
+#ifdef _WIN32
+	if (candidate.filename().wstring().find(L':') != std::wstring::npos) {
+		recordReport(summary, rawArg, FileStatus::Error, "alternate data streams are not allowed");
+		return;
+	}
+#endif
+
 	std::error_code ec;
 	const auto symStatus = std::filesystem::symlink_status(candidate, ec);
 	if (ec || !std::filesystem::exists(symStatus)) {
@@ -303,6 +392,10 @@ void resolveSingleExplicitPath(const std::string& rawArg, const std::filesystem:
 	const auto relOpt = toRepoRelativeIfInside(candidate, canonicalRoot);
 	if (!relOpt.has_value() || relOpt->empty()) {
 		recordReport(summary, rawArg, FileStatus::Error, "path is outside repository root");
+		return;
+	}
+	if (!std::filesystem::is_regular_file(symStatus)) {
+		recordReport(summary, *relOpt, FileStatus::Error, "path is not a regular file");
 		return;
 	}
 	if (seenTargets.insert(*relOpt).second) {
@@ -423,8 +516,8 @@ FileStatus mapNonUpdatedStatus(document::DocumentStatus status) noexcept {
 	return FileStatus::Error;
 }
 
-std::optional<std::filesystem::path> resolveConfinedTargetPath(
-    const std::filesystem::path& canonicalRoot, const std::string& relPath, PipelineSummary& summary) {
+std::optional<std::filesystem::path> resolveConfinedTargetPath(const std::filesystem::path& canonicalRoot,
+    const std::string& relPath, const config::ScopeResolver& scopeResolver, PipelineSummary& summary) {
 	std::filesystem::path fullPath = canonicalRoot / std::filesystem::path{relPath};
 	std::error_code statusEc;
 	const auto symStatus = std::filesystem::symlink_status(fullPath, statusEc);
@@ -447,6 +540,19 @@ std::optional<std::filesystem::path> resolveConfinedTargetPath(
 	if (!std::filesystem::is_regular_file(symStatus)) {
 		recordReport(summary, relPath, FileStatus::Error, "path is not a regular file");
 		return std::nullopt;
+	}
+
+	if (*resolvedRelOpt != relPath) {
+		const config::ScopeMatch resolvedScope = scopeResolver.resolve(*resolvedRelOpt);
+		if (resolvedScope.outcome == config::ScopeOutcome::ExcludedImplicit ||
+		    resolvedScope.outcome == config::ScopeOutcome::ExcludedGlobal) {
+			recordReport(summary, *resolvedRelOpt, FileStatus::SkippedExcluded);
+			return std::nullopt;
+		}
+		if (!resolvedScope.isMatched()) {
+			recordReport(summary, *resolvedRelOpt, FileStatus::SkippedUnmatched);
+			return std::nullopt;
+		}
 	}
 
 	return fullPath;
@@ -475,7 +581,7 @@ void processSingleFile(const FileExecutionContext& ctx, const std::string& relPa
 		return;
 	}
 
-	const auto fullPathOpt = resolveConfinedTargetPath(*ctx.canonicalRoot, relPath, summary);
+	const auto fullPathOpt = resolveConfinedTargetPath(*ctx.canonicalRoot, relPath, *ctx.scopeResolver, summary);
 	if (!fullPathOpt.has_value()) {
 		return;
 	}

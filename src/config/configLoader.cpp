@@ -26,13 +26,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <optional>
 #include <set>
-#include <sstream>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <toml++/toml.hpp>
 #include <utility>
 #include <vector>
@@ -94,26 +91,7 @@ MinVersionStatus evaluateMinVersion(
 }
 
 util::Result<std::string, std::string> readTextFile(const std::filesystem::path& path) {
-	std::error_code ec;
-	if (!std::filesystem::exists(path, ec) || ec) {
-		return util::Result<std::string, std::string>::err("file does not exist: '" + path.string() + "'");
-	}
-	if (!std::filesystem::is_regular_file(path, ec) || ec) {
-		return util::Result<std::string, std::string>::err("path is not a regular file: '" + path.string() + "'");
-	}
-
-	std::ifstream stream(path, std::ios::binary);
-	if (!stream.is_open()) {
-		return util::Result<std::string, std::string>::err("failed to open file: '" + path.string() + "'");
-	}
-
-	std::ostringstream buffer;
-	buffer << stream.rdbuf();
-	if (stream.bad()) {
-		return util::Result<std::string, std::string>::err("failed to read file: '" + path.string() + "'");
-	}
-
-	return util::Result<std::string, std::string>::ok(buffer.str());
+	return util::readRegularFile(path, true);
 }
 
 std::string normalizeLineEndings(std::string input) {

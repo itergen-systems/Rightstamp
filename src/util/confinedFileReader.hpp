@@ -42,4 +42,9 @@ struct ConfinedFile {
 [[nodiscard]] Result<ConfinedFile, std::string> readConfinedTextFile(
     const std::filesystem::path& baseDir, std::string_view relativePath);
 
+/// Opens and reads a regular file without blocking on FIFOs or non-disk device nodes.
+/// When followSymlinks is false, symbolic links (and name-surrogate reparse points on Windows)
+/// at the leaf path are rejected.
+[[nodiscard]] Result<std::string, std::string> readRegularFile(const std::filesystem::path& path, bool followSymlinks);
+
 } // namespace rightstamp::util
