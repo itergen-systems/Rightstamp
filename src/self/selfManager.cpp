@@ -35,6 +35,7 @@
 #include <istream>
 #include <optional>
 #include <ostream>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -267,12 +268,12 @@ util::Result<std::string, std::string> randomHexToken() {
 #elif defined(__APPLE__)
 	::arc4random_buf(bytes.data(), bytes.size());
 #else
+	std::span<std::uint8_t> remaining{bytes};
 #ifdef __linux__
-	std::size_t filled = 0U;
-	while (filled < bytes.size()) {
-		const ssize_t got = ::getrandom(bytes.data() + filled, bytes.size() - filled, 0);
+	while (!remaining.empty()) {
+		const ssize_t got = ::getrandom(remaining.data(), remaining.size(), 0);
 		if (got > 0) {
-			filled += static_cast<std::size_t>(got);
+			remaining = remaining.subspan(static_cast<std::size_t>(got));
 			continue;
 		}
 		if (got < 0 && errno == EINTR) {
@@ -280,7 +281,7 @@ util::Result<std::string, std::string> randomHexToken() {
 		}
 		break;
 	}
-	if (filled == bytes.size()) {
+	if (remaining.empty()) {
 		return util::Result<std::string, std::string>::ok(bytesToHex(bytes));
 	}
 #endif
@@ -290,11 +291,10 @@ util::Result<std::string, std::string> randomHexToken() {
 		return util::Result<std::string, std::string>::err(
 		    std::string{"failed to open /dev/urandom: "} + std::strerror(err));
 	}
-	std::size_t offset = 0U;
-	while (offset < bytes.size()) {
-		const ssize_t got = ::read(fd, bytes.data() + offset, bytes.size() - offset);
+	while (!remaining.empty()) {
+		const ssize_t got = ::read(fd, remaining.data(), remaining.size());
 		if (got > 0) {
-			offset += static_cast<std::size_t>(got);
+			remaining = remaining.subspan(static_cast<std::size_t>(got));
 			continue;
 		}
 		if (got < 0 && errno == EINTR) {
@@ -415,7 +415,80 @@ bool symlinkPointsToTarget(const std::filesystem::path& symlinkPath, const std::
 	}
 	return pathsReferToSameTarget(resolvedTarget, targetExe);
 }
+
+util::Result<void, std::string> ensureUnixSymlinkSafe(
+    const std::filesystem::path& symlinkPath, const std::filesystem::path& targetExe) {
+	const std::filesystem::path symlinkDir = symlinkPath.parent_path();
+	if (detail::isSymlinkOrReparsePoint(symlinkDir)) {
+		return util::Result<void, std::string>::err(
+		    "refusing to manage symlink inside symbolic link directory '" + symlinkDir.string() + "'");
+	}
+	std::error_code ec;
+	std::filesystem::create_directories(symlinkDir, ec);
+	if (ec) {
+		return util::Result<void, std::string>::err(
+		    "failed to create symlink directory '" + symlinkDir.string() + "': " + ec.message());
+	}
+	const auto status = std::filesystem::symlink_status(symlinkPath, ec);
+	if (!ec && status.type() != std::filesystem::file_type::not_found) {
+		if (status.type() != std::filesystem::file_type::symlink) {
+			return util::Result<void, std::string>::err(
+			    "refusing to overwrite non-symlink at '" + symlinkPath.string() + "'");
+		}
+		if (!symlinkPointsToTarget(symlinkPath, targetExe)) {
+			return util::Result<void, std::string>::err(
+			    "refusing to overwrite symlink pointing elsewhere at '" + symlinkPath.string() + "'");
+		}
+		return util::Result<void, std::string>::ok();
+	}
+	ec.clear();
+	std::filesystem::create_symlink(targetExe, symlinkPath, ec);
+	if (ec) {
+		return util::Result<void, std::string>::err(
+		    "failed to create symlink '" + symlinkPath.string() + "': " + ec.message());
+	}
+	return util::Result<void, std::string>::ok();
+}
+
+util::Result<void, std::string> removeMatchingUnixSymlink(
+    const std::optional<std::filesystem::path>& symlinkPath, const std::filesystem::path& targetExe) {
+	if (!symlinkPath.has_value() || symlinkPath->empty()) {
+		return util::Result<void, std::string>::ok();
+	}
+	if (detail::isSymlinkOrReparsePoint(*symlinkPath) && symlinkPointsToTarget(*symlinkPath, targetExe)) {
+		std::error_code ec;
+		std::filesystem::remove(*symlinkPath, ec);
+		if (ec) {
+			return util::Result<void, std::string>::err(
+			    "failed to remove symlink '" + symlinkPath->string() + "': " + ec.message());
+		}
+	}
+	return util::Result<void, std::string>::ok();
+}
 #endif
+
+util::Result<void, std::string> removeKnownFileNoFollow(
+    const std::filesystem::path& filePath, std::string_view label, bool rejectSymlink) {
+	if (filePath.empty()) {
+		return util::Result<void, std::string>::ok();
+	}
+	if (detail::isSymlinkOrReparsePoint(filePath)) {
+		if (rejectSymlink) {
+			return util::Result<void, std::string>::err(
+			    "refusing to remove symbolic link " + std::string{label} + " '" + filePath.string() + "'");
+		}
+		return util::Result<void, std::string>::ok();
+	}
+	std::error_code ec;
+	if (std::filesystem::exists(filePath, ec) && !ec) {
+		std::filesystem::remove(filePath, ec);
+		if (ec) {
+			return util::Result<void, std::string>::err(
+			    "failed to remove " + std::string{label} + " '" + filePath.string() + "': " + ec.message());
+		}
+	}
+	return util::Result<void, std::string>::ok();
+}
 
 void removeDirIfEmptyNoFollow(const std::filesystem::path& dir) noexcept {
 	if (dir.empty() || detail::isSymlinkOrReparsePoint(dir)) {
@@ -776,9 +849,13 @@ void scheduleWindowsHelperCleanup(const std::filesystem::path& helperExe) {
 
 class HostSystemOps final : public SelfSystemOps {
   public:
+#ifdef _WIN32
 	explicit HostSystemOps(std::optional<std::uint32_t> initialParentPid = std::nullopt,
 	    cli::Verbosity initialVerbosity = cli::Verbosity::Normal, bool initialElevatedWorker = false)
 	    : parentPid(initialParentPid), verbosity(initialVerbosity), elevatedWorker(initialElevatedWorker) {}
+#else
+	HostSystemOps() = default;
+#endif
 
 	util::Result<std::string, std::string> resolveLatestStableVersion(std::string_view repo) override {
 		std::string token = readEnvString("GITHUB_TOKEN");
@@ -799,7 +876,9 @@ class HostSystemOps final : public SelfSystemOps {
 			util::ProcessRequest req;
 			req.args = {
 			    curlCmd, "-fsSL", "-H", "Authorization: Bearer " + token, "-H", "User-Agent: Rightstamp", apiUrl};
+#ifdef _WIN32
 			applyStagingTempEnv(req);
+#endif
 			auto res = util::runProcess(req);
 			if (res.hasValue() && res.value().exitCode == 0) {
 				if (auto tag = parseLatestTagFromGitHubApiJson(res.value().stdoutData); tag.has_value()) {
@@ -817,7 +896,9 @@ class HostSystemOps final : public SelfSystemOps {
 			    "/dev/null",
 #endif
 			    "-w", "%{url_effective}", redirectUrl};
+#ifdef _WIN32
 			applyStagingTempEnv(req);
+#endif
 			auto res = util::runProcess(req);
 			if (res.hasValue() && res.value().exitCode == 0) {
 				if (auto tag = parseLatestTagFromRedirectUrl(res.value().stdoutData); tag.has_value()) {
@@ -829,7 +910,9 @@ class HostSystemOps final : public SelfSystemOps {
 		{
 			util::ProcessRequest req;
 			req.args = {curlCmd, "-fsSL", "-H", "User-Agent: Rightstamp", apiUrl};
+#ifdef _WIN32
 			applyStagingTempEnv(req);
+#endif
 			auto res = util::runProcess(req);
 			if (res.hasValue() && res.value().exitCode == 0) {
 				if (auto tag = parseLatestTagFromGitHubApiJson(res.value().stdoutData); tag.has_value()) {
@@ -1174,33 +1257,8 @@ class HostSystemOps final : public SelfSystemOps {
 		}
 
 		if (receipt.symlinkPath.has_value() && !receipt.symlinkPath->empty()) {
-			const std::filesystem::path symlinkDir = receipt.symlinkPath->parent_path();
-			if (detail::isSymlinkOrReparsePoint(symlinkDir)) {
-				return util::Result<void, std::string>::err(
-				    "refusing to manage symlink inside symbolic link directory '" + symlinkDir.string() + "'");
-			}
-			std::filesystem::create_directories(symlinkDir, ec);
-			if (ec) {
-				return util::Result<void, std::string>::err(
-				    "failed to create symlink directory '" + symlinkDir.string() + "': " + ec.message());
-			}
-			const auto status = std::filesystem::symlink_status(*receipt.symlinkPath, ec);
-			if (!ec && status.type() != std::filesystem::file_type::not_found) {
-				if (status.type() != std::filesystem::file_type::symlink) {
-					return util::Result<void, std::string>::err(
-					    "refusing to overwrite non-symlink at '" + receipt.symlinkPath->string() + "'");
-				}
-				if (!symlinkPointsToTarget(*receipt.symlinkPath, targetExe)) {
-					return util::Result<void, std::string>::err(
-					    "refusing to overwrite symlink pointing elsewhere at '" + receipt.symlinkPath->string() + "'");
-				}
-			} else {
-				ec.clear();
-				std::filesystem::create_symlink(targetExe, *receipt.symlinkPath, ec);
-				if (ec) {
-					return util::Result<void, std::string>::err(
-					    "failed to create symlink '" + receipt.symlinkPath->string() + "': " + ec.message());
-				}
+			if (auto linkRes = ensureUnixSymlinkSafe(*receipt.symlinkPath, targetExe); !linkRes) {
+				return linkRes;
 			}
 		}
 
@@ -1226,7 +1284,6 @@ class HostSystemOps final : public SelfSystemOps {
 		}
 		return replaceBinaryWindowsDirect(newBinaryPath, targetExe, receipt, receiptToml);
 #else
-		const std::filesystem::path targetExe = receipt.binDir / std::string{executableFileName()};
 		if (receipt.scope == InstallScope::System && ::geteuid() != 0) {
 			return replaceBinaryUnixSudo(newBinaryPath, targetExe, receipt, receiptToml);
 		}
@@ -1341,23 +1398,19 @@ class HostSystemOps final : public SelfSystemOps {
 #endif
 	}
 
+#ifdef _WIN32
   private:
 	void applyStagingTempEnv(util::ProcessRequest& req) const {
-#ifdef _WIN32
 		if (adminStagingDir.has_value()) {
 			const std::string staging = adminStagingDir->string();
 			req.envOverrides.emplace_back("TEMP", staging);
 			req.envOverrides.emplace_back("TMP", staging);
 		}
-#else
-		(void)req;
-#endif
 	}
 
 	std::optional<std::uint32_t> parentPid;
 	cli::Verbosity verbosity = cli::Verbosity::Normal;
 	bool elevatedWorker = false;
-#ifdef _WIN32
 	std::optional<std::filesystem::path> adminStagingDir;
 #endif
 };
@@ -1736,7 +1789,11 @@ SelfExitCode runSelfUpdate(const SelfUpdateOptions& options, std::ostream& out, 
 		return SelfExitCode::Error;
 	}
 	const InstallInspection inspection = inspectInstallation(exeRes.value(), currentPathEnvironment());
+#ifdef _WIN32
 	HostSystemOps ops{std::nullopt, options.verbosity, false};
+#else
+	HostSystemOps ops;
+#endif
 	return runSelfUpdate(options, inspection, RIGHTSTAMP_VERSION, ops, out, err);
 }
 
@@ -1866,7 +1923,11 @@ SelfExitCode runSelfUninstall(
 		return SelfExitCode::Error;
 	}
 	const InstallInspection inspection = inspectInstallation(exeRes.value(), currentPathEnvironment());
+#ifdef _WIN32
 	HostSystemOps ops{std::nullopt, options.verbosity, false};
+#else
+	HostSystemOps ops;
+#endif
 	return runSelfUninstall(options, inspection, ops, in, out, err);
 }
 
@@ -2149,36 +2210,18 @@ util::Result<void, std::string> removeStandaloneFilesDirect(
 		    "refusing to uninstall through symbolic link directory '" + receipt.appDir.string() + "'");
 	}
 
-	std::error_code ec;
 #ifndef _WIN32
-	if (receipt.symlinkPath.has_value() && !receipt.symlinkPath->empty()) {
-		if (detail::isSymlinkOrReparsePoint(*receipt.symlinkPath) &&
-		    symlinkPointsToTarget(*receipt.symlinkPath, targetExe)) {
-			std::filesystem::remove(*receipt.symlinkPath, ec);
-			if (ec) {
-				return util::Result<void, std::string>::err(
-				    "failed to remove symlink '" + receipt.symlinkPath->string() + "': " + ec.message());
-			}
-		}
-		ec.clear();
+	if (auto linkRes = removeMatchingUnixSymlink(receipt.symlinkPath, targetExe); !linkRes) {
+		return linkRes;
 	}
 #endif
 
-	if (detail::isSymlinkOrReparsePoint(targetExe)) {
-		return util::Result<void, std::string>::err(
-		    "refusing to remove symbolic link executable '" + targetExe.string() + "'");
+	if (auto binRes = removeKnownFileNoFollow(targetExe, "executable", true); !binRes) {
+		return binRes;
 	}
-
-	if (std::filesystem::exists(targetExe, ec) && !ec) {
-		std::filesystem::remove(targetExe, ec);
-		if (ec) {
-			return util::Result<void, std::string>::err(
-			    "failed to remove binary '" + targetExe.string() + "': " + ec.message());
-		}
-	}
-	ec.clear();
 
 #ifdef _WIN32
+	std::error_code ec;
 	for (const std::wstring_view suffix : {std::wstring_view{L".old"}, std::wstring_view{L".new"}}) {
 		const std::filesystem::path extra = targetExe.wstring() + std::wstring{suffix};
 		if (!detail::isSymlinkOrReparsePoint(extra) && std::filesystem::is_regular_file(extra, ec) && !ec) {
@@ -2188,15 +2231,8 @@ util::Result<void, std::string> removeStandaloneFilesDirect(
 	}
 #endif
 
-	if (!receipt.receiptPath.empty() && !detail::isSymlinkOrReparsePoint(receipt.receiptPath)) {
-		if (std::filesystem::exists(receipt.receiptPath, ec) && !ec) {
-			std::filesystem::remove(receipt.receiptPath, ec);
-			if (ec) {
-				return util::Result<void, std::string>::err(
-				    "failed to remove receipt '" + receipt.receiptPath.string() + "': " + ec.message());
-			}
-		}
-		ec.clear();
+	if (auto receiptRes = removeKnownFileNoFollow(receipt.receiptPath, "receipt", false); !receiptRes) {
+		return receiptRes;
 	}
 
 	if (receipt.scope != InstallScope::Custom && !receipt.appDir.empty()) {

@@ -114,7 +114,7 @@ std::optional<std::string> parseInternalFlag(std::string_view arg, CliOptions& o
 		if (!parsed.has_value()) {
 			return "option '--internal-parent-pid' requires a positive 32-bit integer";
 		}
-		options.internalParentPid = *parsed;
+		options.internalParentPid = parsed;
 		return std::nullopt;
 	}
 	constexpr std::string_view stage1PidPrefix = "--internal-stage1-pid=";
@@ -123,7 +123,7 @@ std::optional<std::string> parseInternalFlag(std::string_view arg, CliOptions& o
 		if (!parsed.has_value()) {
 			return "option '--internal-stage1-pid' requires a positive 32-bit integer";
 		}
-		options.internalStage1Pid = *parsed;
+		options.internalStage1Pid = parsed;
 		return std::nullopt;
 	}
 	constexpr std::string_view statusPipePrefix = "--internal-status-pipe=";
