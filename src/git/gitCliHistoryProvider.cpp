@@ -91,8 +91,9 @@ std::vector<std::string> buildChronologicalAuthors(const std::vector<std::string
 util::Result<ProcessOutput, std::string> runGit(
     const std::filesystem::path& repoRoot, std::vector<std::string> gitArgs) {
 	std::vector<std::string> fullArgs;
-	fullArgs.reserve(gitArgs.size() + 3);
+	fullArgs.reserve(gitArgs.size() + 4);
 	fullArgs.emplace_back("git");
+	fullArgs.emplace_back("--literal-pathspecs");
 	fullArgs.emplace_back("-c");
 	fullArgs.emplace_back("core.quotepath=false");
 	for (std::string& arg : gitArgs) {

@@ -1071,3 +1071,56 @@ text = "Copyright (c) {{ startYear }} Example Ltd."
 		REQUIRE(repo.readFile("src/ok.cpp").find("Copyright (c) 2026 Example Ltd.") != std::string::npos);
 	}
 }
+
+TEST_CASE("CLI handles files whose names contain git pathspec metacharacters", "[app][e2e][security]") {
+	const TempGitRepo repo{"literal_pathspecs"};
+	repo.writeFile("rightstamp.toml", R"toml(
+excludes = ["rightstamp.toml"]
+
+[[license]]
+name = "proprietary"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }}{% if endYear > startYear %}-{{ endYear }}{% endif %} Example Ltd."
+)toml");
+
+	repo.writeFile("a0.cpp", "int a0() { return 0; }\n");
+	repo.runGitOk({"add", "--", "rightstamp.toml", "a0.cpp"});
+	repo.commitAt("add a0", "2021-02-01T12:00:00+00:00");
+
+	repo.writeFile("a[0].cpp", "int aBracket() { return 1; }\n");
+	repo.runGitOk({"--literal-pathspecs", "add", "--", "a[0].cpp"});
+	repo.commitAt("add a bracket", "2024-06-15T12:00:00+00:00");
+
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 3> args{"fix", "--", "a[0].cpp"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(err.str().empty());
+		REQUIRE(repo.readFile("a[0].cpp").find("Copyright (c) 2024-2026 Example Ltd.") != std::string::npos);
+	}
+
+#ifndef _WIN32
+	repo.writeFile("other.c", "int other(void) { return 0; }\n");
+	repo.runGitOk({"add", "--", "other.c"});
+	repo.commitAt("add other", "2021-02-01T12:00:00+00:00");
+
+	repo.writeFile(":!x.c", "int magic(void) { return 1; }\n");
+	repo.runGitOk({"--literal-pathspecs", "add", "--", ":!x.c"});
+	repo.commitAt("add magic", "2023-07-01T12:00:00+00:00");
+
+	repo.writeFile("*.c", "int star(void) { return 2; }\n");
+	repo.runGitOk({"--literal-pathspecs", "add", "--", "*.c"});
+	repo.commitAt("add star", "2025-08-01T12:00:00+00:00");
+
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 4> args{"fix", "--", ":!x.c", "*.c"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(err.str().empty());
+		REQUIRE(repo.readFile(":!x.c").find("Copyright (c) 2023-2026 Example Ltd.") != std::string::npos);
+		REQUIRE(repo.readFile("*.c").find("Copyright (c) 2025-2026 Example Ltd.") != std::string::npos);
+	}
+#endif
+}
