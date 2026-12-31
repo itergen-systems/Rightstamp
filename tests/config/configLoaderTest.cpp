@@ -1020,5 +1020,14 @@ TEST_CASE("loadConfigFromFile refuses symlinks, junctions, and non-regular templ
 		REQUIRE_FALSE(res.hasValue());
 		REQUIRE(hasFileDiagnosticContaining(res.error(), "regular file"));
 	}
+
+	SECTION("rejects FIFO config file directly without blocking") {
+		const std::filesystem::path fifoPath = configDir / "config_pipe.toml";
+		REQUIRE(::mkfifo(fifoPath.c_str(), 0600) == 0);
+		const auto res = rightstamp::config::loadConfigFromFile(fifoPath);
+		REQUIRE_FALSE(res.hasValue());
+		REQUIRE_FALSE(res.error().empty());
+		REQUIRE(res.error()[0].message.find("regular file") != std::string::npos);
+	}
 #endif
 }

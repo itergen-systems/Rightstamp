@@ -113,5 +113,10 @@ TEST_CASE("discoverConfig prefers rightstamp.toml over .rightstamp.toml in repo 
 
 		const auto missing = rightstamp::config::discoverConfig(repo.path, std::filesystem::path{"nope.toml"});
 		REQUIRE_FALSE(missing.hasValue());
+		REQUIRE(missing.error().find("not found") != std::string::npos);
+
+		const auto directory = rightstamp::config::discoverConfig(repo.path, std::filesystem::path{"custom"});
+		REQUIRE_FALSE(directory.hasValue());
+		REQUIRE(directory.error().find("regular file") != std::string::npos);
 	}
 }
