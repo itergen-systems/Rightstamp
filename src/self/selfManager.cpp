@@ -873,14 +873,12 @@ class HostSystemOps final : public SelfSystemOps {
 		const std::string curlCmd = "curl";
 #endif
 
-		if (!token.empty()) {
-			util::ProcessRequest req;
-			req.args = {
-			    curlCmd, "-fsSL", "-H", "Authorization: Bearer " + token, "-H", "User-Agent: Rightstamp", apiUrl};
+		if (auto authReq = detail::buildAuthenticatedGitHubApiCurlRequest(curlCmd, apiUrl, token);
+		    authReq.has_value()) {
 #ifdef _WIN32
-			applyStagingTempEnv(req);
+			applyStagingTempEnv(*authReq);
 #endif
-			auto res = util::runProcess(req);
+			auto res = util::runProcess(*authReq);
 			if (res.hasValue() && res.value().exitCode == 0) {
 				if (auto tag = parseLatestTagFromGitHubApiJson(res.value().stdoutData); tag.has_value()) {
 					return util::Result<std::string, std::string>::ok(std::move(*tag));
@@ -936,7 +934,7 @@ class HostSystemOps final : public SelfSystemOps {
 				    kPsResolveLatestCmd
 			    }};
 			req.envOverrides.emplace_back("RIGHTSTAMP_API_URL", apiUrl);
-			if (!token.empty()) {
+			if (detail::isValidBearerToken(token)) {
 				req.envOverrides.emplace_back("RIGHTSTAMP_GH_TOKEN", token);
 			}
 			applyStagingTempEnv(req);
@@ -2036,6 +2034,35 @@ bool isValidStatusPipeToken(std::string_view token) noexcept {
 		const bool isAlphaNum = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
 		return isAlphaNum || ch == '_' || ch == '-';
 	});
+}
+
+bool isValidBearerToken(std::string_view token) noexcept {
+	if (token.empty()) {
+		return false;
+	}
+	return std::ranges::all_of(token, [](char ch) {
+		const bool isAlphaNum = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+		return isAlphaNum || ch == '.' || ch == '_' || ch == '~' || ch == '+' || ch == '/' || ch == '=' || ch == '-';
+	});
+}
+
+std::optional<std::string> buildCurlBearerAuthConfig(std::string_view token) {
+	if (!isValidBearerToken(token)) {
+		return std::nullopt;
+	}
+	return "header = \"Authorization: Bearer " + std::string{token} + "\"\n";
+}
+
+std::optional<util::ProcessRequest> buildAuthenticatedGitHubApiCurlRequest(
+    std::string_view curlCmd, std::string_view apiUrl, std::string_view token) {
+	auto authConfig = buildCurlBearerAuthConfig(token);
+	if (!authConfig.has_value()) {
+		return std::nullopt;
+	}
+	util::ProcessRequest req;
+	req.args = {std::string{curlCmd}, "-fsSL", "--config", "-", "-H", "User-Agent: Rightstamp", std::string{apiUrl}};
+	req.stdinData = std::move(*authConfig);
+	return req;
 }
 
 std::optional<std::string> removeWindowsPathEntry(std::string_view currentPath, std::string_view binDir) {

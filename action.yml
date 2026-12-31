@@ -129,14 +129,21 @@ runs:
                 --jq "[.[] | select((.draft | not) and (.prerelease | not) and (.tag_name | test(\"${tag_regex}\")))][0].tag_name // empty" 2>/dev/null || true)
             fi
             if [ -z "${tag}" ]; then
-              local auth_args=()
-              if [ -n "${GH_TOKEN}" ]; then
-                auth_args=(-H "Authorization: Bearer ${GH_TOKEN}")
-              fi
-              tag=$(curl -fsSL "${auth_args[@]}" "https://api.github.com/repos/${ACTION_REPO}/releases?per_page=100" \
-                | grep -Eo "\"tag_name\"[[:space:]]*:[[:space:]]*\"v${major_prefix}\.[0-9]+\.[0-9]+\"" \
-                | head -n 1 \
-                | sed -E 's/.*"([^"]+)"$/\1/' || true)
+              case "${GH_TOKEN}" in
+                ""|*[!A-Za-z0-9._~+/=-]*)
+                  tag=$(curl -fsSL "https://api.github.com/repos/${ACTION_REPO}/releases?per_page=100" \
+                    | grep -Eo "\"tag_name\"[[:space:]]*:[[:space:]]*\"v${major_prefix}\.[0-9]+\.[0-9]+\"" \
+                    | head -n 1 \
+                    | sed -E 's/.*"([^"]+)"$/\1/' || true)
+                  ;;
+                *)
+                  tag=$(printf 'header = "Authorization: Bearer %s"\n' "${GH_TOKEN}" \
+                    | curl -fsSL --config - "https://api.github.com/repos/${ACTION_REPO}/releases?per_page=100" \
+                    | grep -Eo "\"tag_name\"[[:space:]]*:[[:space:]]*\"v${major_prefix}\.[0-9]+\.[0-9]+\"" \
+                    | head -n 1 \
+                    | sed -E 's/.*"([^"]+)"$/\1/' || true)
+                  ;;
+              esac
             fi
           fi
 

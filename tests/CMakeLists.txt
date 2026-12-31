@@ -83,6 +83,7 @@ rightstamp_add_test_suite(rightstamp_self_tests
 	LIBS
 		rightstamp::self
 )
+target_compile_definitions(rightstamp_self_tests PRIVATE RIGHTSTAMP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 
 rightstamp_add_test_suite(rightstamp_engine_tests
 	SOURCES
