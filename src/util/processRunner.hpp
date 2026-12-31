@@ -37,7 +37,7 @@ struct ProcessRequest {
 	std::vector<std::string> args;
 	std::filesystem::path workingDirectory;
 	std::vector<std::pair<std::string, std::string>> envOverrides;
-	std::optional<std::string> stdinData;
+	std::optional<std::string> stdinData = std::nullopt;
 };
 
 /// Executes a process directly (without invoking a shell), capturing stdout, stderr,

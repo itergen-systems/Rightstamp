@@ -720,19 +720,54 @@ bool writePipeChunk(int fd, std::string_view& remaining, ScopedSigpipeBlock& sig
 	return false;
 }
 
-void pumpPipesPoll(FdGuard& stdinWrite, std::string_view stdinRemaining, int stdoutFd, int stderrFd,
-    std::string& stdoutData, std::string& stderrData) {
-	if (stdinWrite.fd >= 0 && stdinRemaining.empty()) {
+void configureStdinPipe(FdGuard& stdinWrite, std::string_view stdinRemaining) {
+	if (stdinWrite.fd < 0) {
+		return;
+	}
+	if (stdinRemaining.empty()) {
+		stdinWrite.reset();
+		return;
+	}
+	const int flags = ::fcntl(stdinWrite.fd, F_GETFL, 0);
+	if (flags >= 0) {
+		(void)::fcntl(stdinWrite.fd, F_SETFL, flags | O_NONBLOCK);
+	}
+}
+
+std::size_t addPollFd(std::array<pollfd, 3>& fds, nfds_t& nfds, int fd, short events) {
+	const auto idx = static_cast<std::size_t>(nfds);
+	fds.at(idx).fd = fd;
+	fds.at(idx).events = events;
+	++nfds;
+	return idx;
+}
+
+void handleStdinPollEvent(
+    short revents, FdGuard& stdinWrite, std::string_view& stdinRemaining, ScopedSigpipeBlock& sigpipeGuard) {
+	if ((revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+		stdinWrite.reset();
+		return;
+	}
+	if ((revents & POLLOUT) != 0 && !writePipeChunk(stdinWrite.fd, stdinRemaining, sigpipeGuard)) {
 		stdinWrite.reset();
 	}
+}
 
-	ScopedSigpipeBlock sigpipeGuard;
-	if (stdinWrite.fd >= 0) {
-		const int flags = ::fcntl(stdinWrite.fd, F_GETFL, 0);
-		if (flags >= 0) {
-			(void)::fcntl(stdinWrite.fd, F_SETFL, flags | O_NONBLOCK);
-		}
+bool drainIfReadable(const std::array<pollfd, 3>& fds, std::optional<std::size_t> idx, int fd, std::string& dest) {
+	constexpr short readableMask = POLLIN | POLLHUP | POLLERR | POLLNVAL;
+	if (!idx.has_value()) {
+		return false;
 	}
+	if ((fds.at(*idx).revents & readableMask) == 0) {
+		return true;
+	}
+	return readPipeChunk(fd, dest);
+}
+
+void pumpPipesPoll(FdGuard& stdinWrite, std::string_view stdinRemaining, int stdoutFd, int stderrFd,
+    std::string& stdoutData, std::string& stderrData) {
+	configureStdinPipe(stdinWrite, stdinRemaining);
+	ScopedSigpipeBlock sigpipeGuard;
 
 	bool stdoutOpen = true;
 	bool stderrOpen = true;
@@ -745,22 +780,13 @@ void pumpPipesPoll(FdGuard& stdinWrite, std::string_view stdinRemaining, int std
 		std::optional<std::size_t> stderrIdx;
 
 		if (stdinWrite.fd >= 0) {
-			stdinIdx = static_cast<std::size_t>(nfds);
-			fds.at(*stdinIdx).fd = stdinWrite.fd;
-			fds.at(*stdinIdx).events = POLLOUT;
-			++nfds;
+			stdinIdx = addPollFd(fds, nfds, stdinWrite.fd, POLLOUT);
 		}
 		if (stdoutOpen) {
-			stdoutIdx = static_cast<std::size_t>(nfds);
-			fds.at(*stdoutIdx).fd = stdoutFd;
-			fds.at(*stdoutIdx).events = POLLIN;
-			++nfds;
+			stdoutIdx = addPollFd(fds, nfds, stdoutFd, POLLIN);
 		}
 		if (stderrOpen) {
-			stderrIdx = static_cast<std::size_t>(nfds);
-			fds.at(*stderrIdx).fd = stderrFd;
-			fds.at(*stderrIdx).events = POLLIN;
-			++nfds;
+			stderrIdx = addPollFd(fds, nfds, stderrFd, POLLIN);
 		}
 
 		const int ready = ::poll(fds.data(), nfds, -1);
@@ -772,23 +798,10 @@ void pumpPipesPoll(FdGuard& stdinWrite, std::string_view stdinRemaining, int std
 		}
 
 		if (stdinIdx.has_value()) {
-			const short revents = fds.at(*stdinIdx).revents;
-			if ((revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
-				stdinWrite.reset();
-			} else if ((revents & POLLOUT) != 0) {
-				if (!writePipeChunk(stdinWrite.fd, stdinRemaining, sigpipeGuard)) {
-					stdinWrite.reset();
-				}
-			}
+			handleStdinPollEvent(fds.at(*stdinIdx).revents, stdinWrite, stdinRemaining, sigpipeGuard);
 		}
-
-		constexpr short readableMask = POLLIN | POLLHUP | POLLERR | POLLNVAL;
-		if (stdoutIdx.has_value() && (fds.at(*stdoutIdx).revents & readableMask) != 0) {
-			stdoutOpen = readPipeChunk(stdoutFd, stdoutData);
-		}
-		if (stderrIdx.has_value() && (fds.at(*stderrIdx).revents & readableMask) != 0) {
-			stderrOpen = readPipeChunk(stderrFd, stderrData);
-		}
+		stdoutOpen = drainIfReadable(fds, stdoutIdx, stdoutFd, stdoutData);
+		stderrOpen = drainIfReadable(fds, stderrIdx, stderrFd, stderrData);
 	}
 
 	stdinWrite.reset();
