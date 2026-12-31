@@ -74,7 +74,6 @@ namespace {
 constexpr std::string_view kReleaseRepo = "itergen-systems/Rightstamp";
 constexpr std::size_t kRandomTokenBytes = 16U;
 constexpr int kMaxDirCreateAttempts = 64;
-constexpr std::size_t kMaxStatusPipeBytes = 16384U;
 constexpr std::string_view kWindowsAdminOnlySddl = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
 std::string trimWhitespace(std::string_view text) {
@@ -122,6 +121,8 @@ std::string bytesToHex(const std::array<std::uint8_t, kRandomTokenBytes>& bytes)
 }
 
 #ifdef _WIN32
+constexpr std::size_t kMaxStatusPipeBytes = 16384U;
+
 std::wstring utf8ToWide(std::string_view utf8) {
 	if (utf8.empty()) {
 		return {};
