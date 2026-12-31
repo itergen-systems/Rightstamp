@@ -38,9 +38,9 @@ struct TemplateError {
 struct TemplateLimits {
 	std::size_t maxBlockDepth = 64U;
 	std::size_t maxExprDepth = 64U;
-	std::size_t maxOutputBytes = 1024U * 1024U;
-	std::size_t maxValueBytes = 1024U * 1024U;
-	std::size_t maxTotalVariableBytes = 4U * 1024U * 1024U;
+	std::size_t maxOutputBytes = std::size_t{1024U} * 1024U;
+	std::size_t maxValueBytes = std::size_t{1024U} * 1024U;
+	std::size_t maxTotalVariableBytes = std::size_t{4U} * 1024U * 1024U;
 	std::size_t maxEvalSteps = 100'000U;
 };
 

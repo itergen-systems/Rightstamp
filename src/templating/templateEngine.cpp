@@ -2096,7 +2096,7 @@ util::Result<TemplateValue, TemplateError> evalOrderingComparison(
 	return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{res});
 }
 
-std::size_t estimateValueBytes(const TemplateValue& val) noexcept {
+std::size_t estimateValueBytes(const TemplateValue& val) {
 	if (val.isString()) {
 		return val.asString().size();
 	}
