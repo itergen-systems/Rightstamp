@@ -101,13 +101,10 @@ bool isWindowsNameSurrogateReparsePoint(const std::filesystem::path& path) {
 #endif
 
 bool isSymlinkOrJunction([[maybe_unused]] const std::filesystem::path& path, std::filesystem::file_status symStatus) {
-	if (std::filesystem::is_symlink(symStatus)) {
-		return true;
-	}
 #ifdef _WIN32
-	return isWindowsNameSurrogateReparsePoint(path);
+	return std::filesystem::is_symlink(symStatus) || isWindowsNameSurrogateReparsePoint(path);
 #else
-	return false;
+	return std::filesystem::is_symlink(symStatus);
 #endif
 }
 
