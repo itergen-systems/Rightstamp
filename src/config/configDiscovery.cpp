@@ -78,9 +78,13 @@ util::Result<DiscoveredConfig, std::string> discoverConfig(
 		}
 		candidate = resolveDirectory(candidate);
 
-		if (!isRegularFile(candidate)) {
+		if (!existsEntry(candidate)) {
 			return util::Result<DiscoveredConfig, std::string>::err(
 			    "config file not found: '" + candidate.string() + "'");
+		}
+		if (!isRegularFile(candidate)) {
+			return util::Result<DiscoveredConfig, std::string>::err(
+			    "config path is not a regular file: '" + candidate.string() + "'");
 		}
 
 		const std::filesystem::path configDir = candidate.parent_path();

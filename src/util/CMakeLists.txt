@@ -28,6 +28,8 @@ add_library(rightstamp_util STATIC
 	semver.hpp
 	sha256.cpp
 	sha256.hpp
+	terminalSanitizer.cpp
+	terminalSanitizer.hpp
 )
 add_library(rightstamp::util ALIAS rightstamp_util)
 

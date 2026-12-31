@@ -486,6 +486,10 @@ util::Result<bool, std::string> applyModePosix(int fd, mode_t mode, const std::f
 
 #endif
 
+} // namespace
+
+namespace detail {
+
 util::Result<std::string, std::string> generateRandomTempName() {
 	std::array<std::uint8_t, randomTokenBytes> bytes{};
 	auto rngRes = fillRandomBytes(bytes);
@@ -493,22 +497,20 @@ util::Result<std::string, std::string> generateRandomTempName() {
 		return util::Result<std::string, std::string>::err(rngRes.error());
 	}
 
-	constexpr std::string_view prefix = ".rightstamp.tmp.";
+	constexpr std::string_view prefix = ".rightstamp.";
+	constexpr std::string_view suffix = ".tmp";
 	constexpr std::string_view hexDigits = "0123456789abcdef";
 	std::string name;
-	name.reserve(prefix.size() + (bytes.size() * 2U));
+	name.reserve(prefix.size() + (bytes.size() * 2U) + suffix.size());
 	name.append(prefix);
 	for (const std::uint8_t byte : bytes) {
 		const auto value = static_cast<unsigned int>(byte);
 		name.push_back(hexDigits[(value >> 4U) & 0x0FU]);
 		name.push_back(hexDigits[value & 0x0FU]);
 	}
+	name.append(suffix);
 	return util::Result<std::string, std::string>::ok(std::move(name));
 }
-
-} // namespace
-
-namespace detail {
 
 util::Result<bool, std::string> atomicWriteFileWithNameGenerator(
     const std::filesystem::path& targetPath, std::string_view content, const TempNameGenerator& generateTempName) {
@@ -601,7 +603,7 @@ util::Result<bool, std::string> atomicWriteFileWithNameGenerator(
 } // namespace detail
 
 util::Result<bool, std::string> atomicWriteFile(const std::filesystem::path& targetPath, std::string_view content) {
-	return detail::atomicWriteFileWithNameGenerator(targetPath, content, generateRandomTempName);
+	return detail::atomicWriteFileWithNameGenerator(targetPath, content, detail::generateRandomTempName);
 }
 
 } // namespace rightstamp::engine

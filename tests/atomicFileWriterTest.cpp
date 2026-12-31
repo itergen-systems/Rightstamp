@@ -143,6 +143,28 @@ mode_t readModeBits(const std::filesystem::path& filePath) {
 
 } // namespace
 
+TEST_CASE("generateRandomTempName produces unique hidden .tmp names", "[engine][atomicFileWriter]") {
+	constexpr std::string_view prefix = ".rightstamp.";
+	constexpr std::string_view suffix = ".tmp";
+	const auto first = rightstamp::engine::detail::generateRandomTempName();
+	const auto second = rightstamp::engine::detail::generateRandomTempName();
+	REQUIRE(first.hasValue());
+	REQUIRE(second.hasValue());
+	REQUIRE(first.value() != second.value());
+
+	for (const std::string& name : {first.value(), second.value()}) {
+		REQUIRE(name.starts_with(prefix));
+		REQUIRE(name.ends_with(suffix));
+		const std::string_view token =
+		    std::string_view{name}.substr(prefix.size(), name.size() - prefix.size() - suffix.size());
+		REQUIRE(token.size() == 32U);
+		for (const char ch : token) {
+			const bool isLowerHex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+			REQUIRE(isLowerHex);
+		}
+	}
+}
+
 TEST_CASE("atomicWriteFile creates new files and writes empty content without leftover temp files",
     "[engine][atomicFileWriter]") {
 	const TempDir dir{"new_and_empty"};

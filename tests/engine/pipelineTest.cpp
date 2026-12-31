@@ -41,6 +41,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <sys/stat.h>
 #endif
 
 namespace {
@@ -757,3 +759,105 @@ TEST_CASE("runPipeline confines full-scan and explicit targets to the repository
 	}
 #endif
 }
+
+#ifndef _WIN32
+TEST_CASE("runPipeline rejects explicit FIFO paths immediately without hanging", "[engine][security]") {
+	const TempDir dir{"explicit_fifo"};
+	const auto cfg = loadSimpleConfig();
+	MapHistoryProvider history;
+
+	const std::filesystem::path cppFifo = dir.path / "pipe.cpp";
+	const std::filesystem::path bareFifo = dir.path / "myfifo";
+	REQUIRE(::mkfifo(cppFifo.c_str(), 0600) == 0);
+	REQUIRE(::mkfifo(bareFifo.c_str(), 0600) == 0);
+
+	rightstamp::engine::PipelineOptions opts;
+	opts.repoRoot = dir.path;
+	opts.workingDir = dir.path;
+	opts.mode = rightstamp::engine::RunMode::Check;
+	opts.explicitPaths = {"pipe.cpp", "myfifo"};
+	opts.currentYearOverride = 2026;
+
+	const auto res = rightstamp::engine::runPipeline(cfg, history, opts, {});
+	REQUIRE(res.hasValue());
+	REQUIRE(res.value().errors == 2);
+	REQUIRE(res.value().skipped == 0);
+	REQUIRE(res.value().checked == 0);
+
+	const auto* cppReport = findReport(res.value(), "pipe.cpp");
+	REQUIRE(cppReport != nullptr);
+	REQUIRE(cppReport->status == rightstamp::engine::FileStatus::Error);
+	REQUIRE(cppReport->detail == "path is not a regular file");
+
+	const auto* bareReport = findReport(res.value(), "myfifo");
+	REQUIRE(bareReport != nullptr);
+	REQUIRE(bareReport->status == rightstamp::engine::FileStatus::Error);
+	REQUIRE(bareReport->detail == "path is not a regular file");
+}
+#endif
+
+#ifdef _WIN32
+TEST_CASE("runPipeline resolves canonical on-disk leaf names so excludes cannot be bypassed on Windows",
+    "[engine][security]") {
+	const TempDir dir{"windows_leaf_canonical"};
+	constexpr std::string_view tomlText = R"toml(
+excludes = ["generated.c", "src/generated.c", "vendor/**"]
+
+[[license]]
+name = "default"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }} Itergen Systems Ltd."
+)toml";
+	auto loaded = rightstamp::config::loadConfigFromString(tomlText);
+	REQUIRE(loaded.hasValue());
+
+	const std::string genBody = "int gen(void) { return 0; }\n";
+	dir.writeFile("generated.c", genBody);
+	dir.writeFile("src/generated.c", genBody);
+	dir.writeFile("vendor/gen.c", genBody);
+
+	MapHistoryProvider history;
+
+	SECTION("explicit differently cased, trailing-dot, and ADS arguments do not bypass excludes") {
+		rightstamp::engine::PipelineOptions opts;
+		opts.repoRoot = dir.path;
+		opts.workingDir = dir.path;
+		opts.mode = rightstamp::engine::RunMode::Fix;
+		opts.explicitPaths = {"GENERATED.C", "SRC/GENERATED.C", "VENDOR/GEN.C", "generated.c.", "generated.c::$DATA"};
+		opts.currentYearOverride = 2026;
+
+		const auto res = rightstamp::engine::runPipeline(loaded.value(), history, opts, {});
+		REQUIRE(res.hasValue());
+		REQUIRE(res.value().updated == 0);
+		REQUIRE(res.value().errors == 1);
+		REQUIRE(res.value().skipped == 3);
+
+		const auto* adsReport = findReport(res.value(), "generated.c::$DATA");
+		REQUIRE(adsReport != nullptr);
+		REQUIRE(adsReport->status == rightstamp::engine::FileStatus::Error);
+		REQUIRE(adsReport->detail == "alternate data streams are not allowed");
+
+		REQUIRE(dir.readFile("generated.c") == genBody);
+		REQUIRE(dir.readFile("src/generated.c") == genBody);
+		REQUIRE(dir.readFile("vendor/gen.c") == genBody);
+	}
+
+	SECTION("synthetic differently cased repoFiles entries are re-checked against excludes") {
+		rightstamp::engine::PipelineOptions opts;
+		opts.repoRoot = dir.path;
+		opts.workingDir = dir.path;
+		opts.mode = rightstamp::engine::RunMode::Fix;
+		opts.currentYearOverride = 2026;
+
+		const std::vector<std::string> files{"GENERATED.C"};
+		const auto res = rightstamp::engine::runPipeline(loaded.value(), history, opts, files);
+		REQUIRE(res.hasValue());
+		REQUIRE(res.value().updated == 0);
+		REQUIRE(res.value().skipped == 1);
+		const auto* report = findReport(res.value(), "generated.c");
+		REQUIRE(report != nullptr);
+		REQUIRE(report->status == rightstamp::engine::FileStatus::SkippedExcluded);
+		REQUIRE(dir.readFile("generated.c") == genBody);
+	}
+}
+#endif

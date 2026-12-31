@@ -233,47 +233,60 @@ void consumeStatusToken(const std::vector<std::string_view>& tokens, std::size_t
 	}
 }
 
-void processBulkCommitChunk(
-    std::string_view chunk, bool followRenames, AliasMap& activeAliases, std::vector<BulkEntry>& entries) {
-	const std::size_t usPos = chunk.find('\x1f');
-	const std::size_t gsPos = chunk.find('\x1d');
-	if (usPos == std::string_view::npos || gsPos == std::string_view::npos || gsPos <= usPos) {
+void skipStatusToken(const std::vector<std::string_view>& tokens, std::size_t& tokIdx) {
+	std::string_view statusTok = tokens[tokIdx++];
+	while (!statusTok.empty() && (statusTok.front() == '\n' || statusTok.front() == '\r')) {
+		statusTok.remove_prefix(1);
+	}
+	if (statusTok.empty()) {
 		return;
 	}
-
-	const auto yearOpt = parseIsoYear(chunk.substr(0, usPos));
-	if (!yearOpt.has_value()) {
-		return;
+	const char statusCode = statusTok.front();
+	const std::size_t pathCount = (statusCode == 'R' || statusCode == 'C') ? 2U : 1U;
+	for (std::size_t i = 0; i < pathCount && tokIdx < tokens.size(); ++i) {
+		++tokIdx;
 	}
-	const int commitYear = *yearOpt;
-	const std::string author{trimWhitespace(chunk.substr(usPos + 1, gsPos - (usPos + 1)))};
-
-	std::string_view diffPart = chunk.substr(gsPos + 1);
-	while (!diffPart.empty() && (diffPart.front() == '\0' || diffPart.front() == '\n' || diffPart.front() == '\r')) {
-		diffPart.remove_prefix(1);
-	}
-	if (diffPart.empty()) {
-		return;
-	}
-
-	const auto tokens = splitNullSeparated(diffPart);
-	std::vector<Transition> transitions;
-	std::size_t tokIdx = 0;
-
-	while (tokIdx < tokens.size()) {
-		consumeStatusToken(tokens, tokIdx, commitYear, author, followRenames, activeAliases, entries, transitions);
-	}
-
-	applyCommitTransitions(transitions, activeAliases);
 }
 
-void parseSingleLogLine(std::string_view line, FileHistory& history, std::vector<std::string>& revAuthors) {
-	const std::size_t sep = line.find('\x1f');
-	if (sep == std::string_view::npos) {
-		return;
-	}
+void parseBulkLogTokens(const std::vector<std::string_view>& tokens, bool followRenames, AliasMap& activeAliases,
+    std::vector<BulkEntry>& entries) {
+	std::size_t tokIdx = 0;
+	while (tokIdx < tokens.size() && !activeAliases.empty()) {
+		while (tokIdx < tokens.size() && !tokens[tokIdx].empty()) {
+			++tokIdx;
+		}
+		if (tokIdx >= tokens.size()) {
+			break;
+		}
+		++tokIdx; // consume empty commit-start marker emitted by leading %x00
+		if (tokIdx + 1 >= tokens.size()) {
+			break;
+		}
 
-	const auto yearOpt = parseIsoYear(line.substr(0, sep));
+		const std::string_view dateTok = tokens[tokIdx++];
+		const std::string_view authorTok = tokens[tokIdx++];
+		const auto yearOpt = parseIsoYear(dateTok);
+		const std::string author{trimWhitespace(authorTok)};
+		std::vector<Transition> transitions;
+
+		while (tokIdx < tokens.size() && !tokens[tokIdx].empty()) {
+			if (yearOpt.has_value()) {
+				consumeStatusToken(
+				    tokens, tokIdx, *yearOpt, author, followRenames, activeAliases, entries, transitions);
+			} else {
+				skipStatusToken(tokens, tokIdx);
+			}
+		}
+
+		if (yearOpt.has_value()) {
+			applyCommitTransitions(transitions, activeAliases);
+		}
+	}
+}
+
+void recordSingleCommit(
+    std::string_view dateTok, std::string_view authorTok, FileHistory& history, std::vector<std::string>& revAuthors) {
+	const auto yearOpt = parseIsoYear(dateTok);
 	if (!yearOpt.has_value()) {
 		return;
 	}
@@ -286,7 +299,7 @@ void parseSingleLogLine(std::string_view line, FileHistory& history, std::vector
 		history.lastCommitYear = year;
 	}
 
-	const std::string_view author = trimWhitespace(line.substr(sep + 1));
+	const std::string_view author = trimWhitespace(authorTok);
 	if (!author.empty()) {
 		revAuthors.emplace_back(author);
 	}
@@ -393,7 +406,7 @@ util::Result<bool, std::string> GitCliHistoryProvider::preloadAll() {
 
 	std::vector<std::string> logArgs{
 	    "log",
-	    "--format=%x1e%aI%x1f%aN%x1d",
+	    "--format=tformat:%x00%aI%x00%aN",
 	    "--name-status",
 	    "-z",
 	    followRenames ? "-M" : "--no-renames",
@@ -409,17 +422,8 @@ util::Result<bool, std::string> GitCliHistoryProvider::preloadAll() {
 		    "git log failed: " + std::string{trimWhitespace(logRes.value().stderrData)});
 	}
 
-	const std::string_view output = logRes.value().stdoutData;
-	std::size_t commitStart = output.find('\x1e');
-
-	while (commitStart != std::string_view::npos && !activeAliases.empty()) {
-		const std::size_t nextCommit = output.find('\x1e', commitStart + 1);
-		const std::string_view chunk = (nextCommit == std::string_view::npos)
-		    ? output.substr(commitStart + 1)
-		    : output.substr(commitStart + 1, nextCommit - (commitStart + 1));
-		commitStart = nextCommit;
-		processBulkCommitChunk(chunk, followRenames, activeAliases, entries);
-	}
+	const auto tokens = splitNullSeparated(logRes.value().stdoutData);
+	parseBulkLogTokens(tokens, followRenames, activeAliases, entries);
 
 	for (const BulkEntry& entry : entries) {
 		FileHistory hist;
@@ -451,7 +455,7 @@ util::Result<FileHistory, std::string> GitCliHistoryProvider::querySingleFileHis
 		}
 	}
 
-	std::vector<std::string> args{"log", "--format=%aI%x1f%aN"};
+	std::vector<std::string> args{"log", "-z", "--format=tformat:%aI%x00%aN"};
 	if (followRenames) {
 		args.emplace_back("--follow");
 	}
@@ -468,18 +472,9 @@ util::Result<FileHistory, std::string> GitCliHistoryProvider::querySingleFileHis
 	}
 
 	std::vector<std::string> revAuthors;
-	const std::string_view stdoutView = res.value().stdoutData;
-	std::size_t pos = 0;
-
-	while (pos < stdoutView.size()) {
-		const std::size_t lfPos = stdoutView.find('\n', pos);
-		const std::size_t lineEnd = (lfPos == std::string_view::npos) ? stdoutView.size() : lfPos;
-		std::string_view line = stdoutView.substr(pos, lineEnd - pos);
-		if (!line.empty() && line.back() == '\r') {
-			line.remove_suffix(1);
-		}
-		pos = (lfPos == std::string_view::npos) ? stdoutView.size() : (lfPos + 1);
-		parseSingleLogLine(line, history, revAuthors);
+	const auto tokens = splitNullSeparated(res.value().stdoutData);
+	for (std::size_t i = 0; i + 1 < tokens.size(); i += 2) {
+		recordSingleCommit(tokens[i], tokens[i + 1], history, revAuthors);
 	}
 
 	history.authors = buildChronologicalAuthors(revAuthors);

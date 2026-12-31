@@ -30,6 +30,13 @@ function(rightstamp_add_test_suite TARGET_NAME)
 	catch_discover_tests("${TARGET_NAME}")
 endfunction()
 
+rightstamp_add_test_suite(rightstamp_util_tests
+	SOURCES
+		util/terminalSanitizerTest.cpp
+	LIBS
+		rightstamp::util
+)
+
 rightstamp_add_test_suite(rightstamp_config_tests
 	SOURCES
 		config/configDiscoveryTest.cpp

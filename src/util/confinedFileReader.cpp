@@ -248,7 +248,8 @@ Result<std::string, std::string> readAllFromHandle(HANDLE handle, const std::fil
 	return Result<std::string, std::string>::ok(std::move(content));
 }
 
-std::optional<std::string> classifyAccessDeniedLeaf(const std::filesystem::path& candidate) {
+std::optional<std::string> classifyAccessDeniedLeaf(
+    const std::filesystem::path& candidate, std::string_view symlinkMessagePrefix) {
 	const std::wstring candidateWide = candidate.wstring();
 	const HandleGuard probe{CreateFileW(candidateWide.c_str(), FILE_READ_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING,
 	    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
@@ -261,7 +262,7 @@ std::optional<std::string> classifyAccessDeniedLeaf(const std::filesystem::path&
 		return std::nullopt;
 	}
 	if (isNameSurrogateReparsePoint(tagRes.value())) {
-		return "symbolic links are not allowed in template file path: '" + candidate.string() + "'";
+		return std::string{symlinkMessagePrefix} + "'" + candidate.string() + "'";
 	}
 	if ((tagRes.value().FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0UL) {
 		return "path is not a regular file: '" + candidate.string() + "'";
@@ -324,8 +325,8 @@ std::optional<std::string> verifyIntermediateDirectoryWindows(
 	return std::nullopt;
 }
 
-Result<HandleGuard, std::string> reopenNonSurrogateFileWindows(
-    const std::filesystem::path& resolvedPath, std::wstring_view expectedFinalPath) {
+Result<HandleGuard, std::string> reopenNonSurrogateFileWindows(const std::filesystem::path& resolvedPath,
+    std::wstring_view expectedFinalPath, std::string_view symlinkMessagePrefix, std::string_view changedMessagePrefix) {
 	const std::wstring pathWide = resolvedPath.wstring();
 	HandleGuard reopened{CreateFileW(
 	    pathWide.c_str(), FILE_GENERIC_READ, shareAll, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
@@ -343,7 +344,7 @@ Result<HandleGuard, std::string> reopenNonSurrogateFileWindows(
 	}
 	if (isNameSurrogateReparsePoint(tagRes.value())) {
 		return Result<HandleGuard, std::string>::err(
-		    "symbolic links are not allowed in template file path: '" + resolvedPath.string() + "'");
+		    std::string{symlinkMessagePrefix} + "'" + resolvedPath.string() + "'");
 	}
 	if ((tagRes.value().FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0UL) {
 		return Result<HandleGuard, std::string>::err("path is not a regular file: '" + resolvedPath.string() + "'");
@@ -354,13 +355,15 @@ Result<HandleGuard, std::string> reopenNonSurrogateFileWindows(
 	}
 	if (finalRes.value() != expectedFinalPath) {
 		return Result<HandleGuard, std::string>::err(
-		    "template file path changed during open: '" + resolvedPath.string() + "'");
+		    std::string{changedMessagePrefix} + "'" + resolvedPath.string() + "'");
 	}
 	return Result<HandleGuard, std::string>::ok(std::move(reopened));
 }
 
 Result<ConfinedFile, std::string> openAndReadLeafWindows(
     const std::filesystem::path& resolvedPath, std::wstring_view baseDirFinal) {
+	constexpr std::string_view symlinkPrefix = "symbolic links are not allowed in template file path: ";
+	constexpr std::string_view changedPrefix = "template file path changed during open: ";
 	const std::wstring pathWide = resolvedPath.wstring();
 	HandleGuard fileHandle{CreateFileW(pathWide.c_str(), FILE_GENERIC_READ, shareAll, nullptr, OPEN_EXISTING,
 	    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr)};
@@ -370,7 +373,7 @@ Result<ConfinedFile, std::string> openAndReadLeafWindows(
 			return Result<ConfinedFile, std::string>::err("file does not exist: '" + resolvedPath.string() + "'");
 		}
 		if (err == ERROR_ACCESS_DENIED) {
-			if (auto specific = classifyAccessDeniedLeaf(resolvedPath); specific.has_value()) {
+			if (auto specific = classifyAccessDeniedLeaf(resolvedPath, symlinkPrefix); specific.has_value()) {
 				return Result<ConfinedFile, std::string>::err(*specific);
 			}
 		}
@@ -387,8 +390,7 @@ Result<ConfinedFile, std::string> openAndReadLeafWindows(
 		return Result<ConfinedFile, std::string>::err(tagRes.error());
 	}
 	if (isNameSurrogateReparsePoint(tagRes.value())) {
-		return Result<ConfinedFile, std::string>::err(
-		    "symbolic links are not allowed in template file path: '" + resolvedPath.string() + "'");
+		return Result<ConfinedFile, std::string>::err(std::string{symlinkPrefix} + "'" + resolvedPath.string() + "'");
 	}
 	if ((tagRes.value().FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0UL) {
 		return Result<ConfinedFile, std::string>::err("path is not a regular file: '" + resolvedPath.string() + "'");
@@ -404,7 +406,8 @@ Result<ConfinedFile, std::string> openAndReadLeafWindows(
 	}
 
 	if ((tagRes.value().FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0UL) {
-		auto reopenedRes = reopenNonSurrogateFileWindows(resolvedPath, fileFinalRes.value());
+		auto reopenedRes =
+		    reopenNonSurrogateFileWindows(resolvedPath, fileFinalRes.value(), symlinkPrefix, changedPrefix);
 		if (!reopenedRes) {
 			return Result<ConfinedFile, std::string>::err(reopenedRes.error());
 		}
@@ -418,6 +421,58 @@ Result<ConfinedFile, std::string> openAndReadLeafWindows(
 
 	return Result<ConfinedFile, std::string>::ok(
 	    ConfinedFile{.resolvedPath = resolvedPath, .content = std::move(contentRes).value()});
+}
+
+Result<std::string, std::string> readRegularFileWindows(const std::filesystem::path& path, bool followSymlinks) {
+	constexpr std::string_view symlinkPrefix = "path is a symbolic link: ";
+	constexpr std::string_view changedPrefix = "file path changed during open: ";
+	const DWORD flags =
+	    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS | (followSymlinks ? 0UL : FILE_FLAG_OPEN_REPARSE_POINT);
+	const std::wstring pathWide = path.wstring();
+	HandleGuard fileHandle{
+	    CreateFileW(pathWide.c_str(), FILE_GENERIC_READ, shareAll, nullptr, OPEN_EXISTING, flags, nullptr)};
+	if (!fileHandle.isValid()) {
+		const DWORD err = GetLastError();
+		if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+			return Result<std::string, std::string>::err("file does not exist: '" + path.string() + "'");
+		}
+		if (!followSymlinks && err == ERROR_ACCESS_DENIED) {
+			if (auto specific = classifyAccessDeniedLeaf(path, symlinkPrefix); specific.has_value()) {
+				return Result<std::string, std::string>::err(*specific);
+			}
+		}
+		return Result<std::string, std::string>::err(
+		    "failed to open file '" + path.string() + "' (Win32 error " + std::to_string(err) + ")");
+	}
+
+	if (GetFileType(fileHandle.get()) != FILE_TYPE_DISK) {
+		return Result<std::string, std::string>::err("path is not a regular file: '" + path.string() + "'");
+	}
+
+	const auto tagRes = queryAttributeTagInfo(fileHandle.get(), path);
+	if (!tagRes) {
+		return Result<std::string, std::string>::err(tagRes.error());
+	}
+	if (!followSymlinks && isNameSurrogateReparsePoint(tagRes.value())) {
+		return Result<std::string, std::string>::err(std::string{symlinkPrefix} + "'" + path.string() + "'");
+	}
+	if ((tagRes.value().FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0UL) {
+		return Result<std::string, std::string>::err("path is not a regular file: '" + path.string() + "'");
+	}
+
+	if (!followSymlinks && (tagRes.value().FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0UL) {
+		const auto fileFinalRes = getFinalPathNT(fileHandle.get(), path);
+		if (!fileFinalRes) {
+			return Result<std::string, std::string>::err(fileFinalRes.error());
+		}
+		auto reopenedRes = reopenNonSurrogateFileWindows(path, fileFinalRes.value(), symlinkPrefix, changedPrefix);
+		if (!reopenedRes) {
+			return Result<std::string, std::string>::err(reopenedRes.error());
+		}
+		fileHandle = std::move(reopenedRes).value();
+	}
+
+	return readAllFromHandle(fileHandle.get(), path);
 }
 
 Result<ConfinedFile, std::string> readConfinedWindows(const std::filesystem::path& canonicalBaseDir,
@@ -628,6 +683,36 @@ Result<ConfinedFile, std::string> readConfinedPosix(const std::filesystem::path&
 	    ConfinedFile{.resolvedPath = resolvedPath, .content = std::move(contentRes).value()});
 }
 
+Result<std::string, std::string> readRegularFilePosix(const std::filesystem::path& path, bool followSymlinks) {
+	int flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
+	if (!followSymlinks) {
+		flags |= O_NOFOLLOW;
+	}
+	const std::string pathStr = path.string();
+	const FdGuard fileFd{openNoIntr(pathStr.c_str(), flags)};
+	if (!fileFd.isValid()) {
+		const int err = errno;
+		if (!followSymlinks && err == ELOOP) {
+			return Result<std::string, std::string>::err("path is a symbolic link: '" + pathStr + "'");
+		}
+		if (err == ENOENT) {
+			return Result<std::string, std::string>::err("file does not exist: '" + pathStr + "'");
+		}
+		return Result<std::string, std::string>::err("failed to open file '" + pathStr + "': " + std::strerror(err));
+	}
+
+	struct stat st{};
+	if (::fstat(fileFd.get(), &st) != 0) {
+		const int err = errno;
+		return Result<std::string, std::string>::err("failed to stat file '" + pathStr + "': " + std::strerror(err));
+	}
+	if (!S_ISREG(st.st_mode)) {
+		return Result<std::string, std::string>::err("path is not a regular file: '" + pathStr + "'");
+	}
+
+	return readAllFromFd(fileFd.get(), path);
+}
+
 #endif
 
 } // namespace
@@ -659,6 +744,14 @@ Result<ConfinedFile, std::string> readConfinedTextFile(
 	return readConfinedWindows(canonicalBaseDir, componentsRes.value(), relativePath);
 #else
 	return readConfinedPosix(canonicalBaseDir, componentsRes.value(), relativePath);
+#endif
+}
+
+Result<std::string, std::string> readRegularFile(const std::filesystem::path& path, bool followSymlinks) {
+#ifdef _WIN32
+	return readRegularFileWindows(path, followSymlinks);
+#else
+	return readRegularFilePosix(path, followSymlinks);
 #endif
 }
 

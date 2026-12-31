@@ -396,3 +396,72 @@ TEST_CASE("GitCliHistoryProvider treats pathspec globs and magic prefixes litera
 	}
 #endif
 }
+
+TEST_CASE("GitCliHistoryProvider agrees between bulk and single-file parsing for 0x1E/0x1F/0x1D delimiters",
+    "[git][integration][security]") {
+	const TempGitRepo repo{"nul_delimited_log"};
+	const std::string craftedAuthor = "Real\x1E"
+	                                  "1999-01-01T00:00:00+00:00\x1F"
+	                                  "Forged\x1D"
+	                                  "Author";
+
+	repo.writeFile("a.cpp", "int a() { return 1; }\n");
+	repo.runGitOk({"add", "--", "a.cpp"});
+	repo.commitAs("crafted author", craftedAuthor, "real@example.com", "2025-04-10T12:00:00+00:00");
+
+	// Empty commit must not break framing for adjacent commits.
+	repo.runGitOk({"commit", "--allow-empty", "--no-gpg-sign", "-m", "empty"},
+	    {
+	        {"GIT_AUTHOR_NAME", "Empty Committer"},
+	        {"GIT_AUTHOR_EMAIL", "empty@example.com"},
+	        {"GIT_AUTHOR_DATE", "2025-05-01T12:00:00+00:00"},
+	        {"GIT_COMMITTER_NAME", "Empty Committer"},
+	        {"GIT_COMMITTER_EMAIL", "empty@example.com"},
+	        {"GIT_COMMITTER_DATE", "2025-05-01T12:00:00+00:00"},
+	    });
+
+#ifndef _WIN32
+	const std::string rsFilename = "odd\x1E"
+	                               "name.cpp";
+	repo.writeFile(rsFilename, "int odd() { return 2; }\n");
+	repo.runGitOk({"--literal-pathspecs", "add", "--", rsFilename});
+	repo.commitAs("rs filename", "Bob", "bob@example.com", "2024-03-01T12:00:00+00:00");
+#endif
+
+	for (const bool followRenames : {true, false}) {
+		DYNAMIC_SECTION("followRenames=" << followRenames) {
+			auto providerRes = rightstamp::git::GitCliHistoryProvider::create(repo.path, followRenames);
+			REQUIRE(providerRes.hasValue());
+			auto& provider = *providerRes.value();
+
+			const auto single = provider.fileHistory("a.cpp");
+			REQUIRE(single.hasValue());
+			REQUIRE(single.value().firstCommitYear == 2025);
+			REQUIRE(single.value().lastCommitYear == 2025);
+			REQUIRE(single.value().authors == std::vector<std::string>{craftedAuthor});
+
+#ifndef _WIN32
+			const auto singleOdd = provider.fileHistory(rsFilename);
+			REQUIRE(singleOdd.hasValue());
+			REQUIRE(singleOdd.value().firstCommitYear == 2024);
+			REQUIRE(singleOdd.value().lastCommitYear == 2024);
+			REQUIRE(singleOdd.value().authors == std::vector<std::string>{"Bob"});
+#endif
+
+			REQUIRE(provider.preloadAll().hasValue());
+			const auto bulk = provider.fileHistory("a.cpp");
+			REQUIRE(bulk.hasValue());
+			REQUIRE(bulk.value().firstCommitYear == 2025);
+			REQUIRE(bulk.value().lastCommitYear == 2025);
+			REQUIRE(bulk.value().authors == std::vector<std::string>{craftedAuthor});
+
+#ifndef _WIN32
+			const auto bulkOdd = provider.fileHistory(rsFilename);
+			REQUIRE(bulkOdd.hasValue());
+			REQUIRE(bulkOdd.value().firstCommitYear == 2024);
+			REQUIRE(bulkOdd.value().lastCommitYear == 2024);
+			REQUIRE(bulkOdd.value().authors == std::vector<std::string>{"Bob"});
+#endif
+		}
+	}
+}

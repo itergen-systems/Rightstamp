@@ -24,6 +24,7 @@
 #include "engine/pipeline.hpp"
 #include "git/gitCliHistoryProvider.hpp"
 #include "self/selfManager.hpp"
+#include "util/terminalSanitizer.hpp"
 
 #include <filesystem>
 #include <iostream>
@@ -54,20 +55,21 @@ bool anyExplicitPathIsDirectory(const std::filesystem::path& workingDir, const s
 void printReports(
     const engine::PipelineSummary& summary, cli::Verbosity verbosity, std::ostream& out, std::ostream& err) {
 	for (const engine::FileReport& report : summary.reports) {
+		const std::string displayPath = util::sanitizeForDisplay(report.repoRelativePath);
 		switch (report.status) {
 			case engine::FileStatus::Updated:
 				if (verbosity != cli::Verbosity::Quiet) {
-					out << "updated: " << report.repoRelativePath << '\n';
+					out << "updated: " << displayPath << '\n';
 				}
 				break;
 			case engine::FileStatus::NeedsUpdate:
 				if (verbosity != cli::Verbosity::Quiet) {
-					out << "needs update: " << report.repoRelativePath << '\n';
+					out << "needs update: " << displayPath << '\n';
 				}
 				break;
 			case engine::FileStatus::Unchanged:
 				if (verbosity == cli::Verbosity::Verbose) {
-					out << "unchanged: " << report.repoRelativePath << '\n';
+					out << "unchanged: " << displayPath << '\n';
 				}
 				break;
 			case engine::FileStatus::SkippedExcluded:
@@ -79,12 +81,11 @@ void printReports(
 			case engine::FileStatus::SkippedForeignLicense:
 			case engine::FileStatus::SkippedSymlink:
 				if (verbosity == cli::Verbosity::Verbose) {
-					out << "skipped (" << engine::skipReasonLabel(report.status) << "): " << report.repoRelativePath
-					    << '\n';
+					out << "skipped (" << engine::skipReasonLabel(report.status) << "): " << displayPath << '\n';
 				}
 				break;
 			case engine::FileStatus::Error:
-				err << "rightstamp: error (" << report.repoRelativePath << "): " << report.detail << '\n';
+				err << "rightstamp: error (" << displayPath << "): " << util::sanitizeForDisplay(report.detail) << '\n';
 				break;
 		}
 	}
@@ -146,7 +147,8 @@ ExitCode run(std::span<const std::string_view> args, std::ostream& out, std::ost
 	std::error_code ec;
 	const std::filesystem::path cwd = std::filesystem::current_path(ec);
 	if (ec) {
-		err << "rightstamp: failed to determine current working directory: " << ec.message() << '\n';
+		err << "rightstamp: failed to determine current working directory: " << util::sanitizeForDisplay(ec.message())
+		    << '\n';
 		return ExitCode::Error;
 	}
 	return run(args, cwd, out, err, std::nullopt);
@@ -156,7 +158,7 @@ ExitCode run(std::span<const std::string_view> args, const std::filesystem::path
     std::ostream& err, std::optional<int> currentYearOverride) {
 	auto parsed = cli::parseCliArgs(args);
 	if (!parsed) {
-		err << "rightstamp: " << parsed.error() << '\n';
+		err << "rightstamp: " << util::sanitizeForDisplay(parsed.error()) << '\n';
 		return ExitCode::Error;
 	}
 
@@ -172,15 +174,16 @@ ExitCode run(std::span<const std::string_view> args, const std::filesystem::path
 
 	auto discovered = config::discoverConfig(workingDir, opts.configPath);
 	if (!discovered) {
-		err << "rightstamp: " << discovered.error() << '\n';
+		err << "rightstamp: " << util::sanitizeForDisplay(discovered.error()) << '\n';
 		return ExitCode::Error;
 	}
 
 	auto loaded = config::loadConfigFromFile(discovered.value().configPath);
 	if (!loaded) {
-		err << "rightstamp: invalid configuration in '" << discovered.value().configPath.string() << "':\n";
+		err << "rightstamp: invalid configuration in '"
+		    << util::sanitizeForDisplay(discovered.value().configPath.string()) << "':\n";
 		for (const config::Diagnostic& diag : loaded.error()) {
-			err << "  - " << diag.format() << '\n';
+			err << "  - " << util::sanitizeForDisplay(diag.format()) << '\n';
 		}
 		return ExitCode::Error;
 	}
@@ -190,7 +193,7 @@ ExitCode run(std::span<const std::string_view> args, const std::filesystem::path
 
 	auto providerRes = git::GitCliHistoryProvider::create(repoRoot, cfg.git.followRenames);
 	if (!providerRes) {
-		err << "rightstamp: " << providerRes.error() << '\n';
+		err << "rightstamp: " << util::sanitizeForDisplay(providerRes.error()) << '\n';
 		return ExitCode::Error;
 	}
 	auto& provider = *providerRes.value();
@@ -202,7 +205,7 @@ ExitCode run(std::span<const std::string_view> args, const std::filesystem::path
 	if (needsRepoFiles) {
 		auto filesRes = provider.listRepositoryFiles(cfg.git.respectGitignore);
 		if (!filesRes) {
-			err << "rightstamp: " << filesRes.error() << '\n';
+			err << "rightstamp: " << util::sanitizeForDisplay(filesRes.error()) << '\n';
 			return ExitCode::Error;
 		}
 		repoFiles = std::move(filesRes).value();
@@ -223,7 +226,7 @@ ExitCode run(std::span<const std::string_view> args, const std::filesystem::path
 
 	auto summaryRes = engine::runPipeline(cfg, provider, pipeOpts, repoFiles);
 	if (!summaryRes) {
-		err << "rightstamp: " << summaryRes.error() << '\n';
+		err << "rightstamp: " << util::sanitizeForDisplay(summaryRes.error()) << '\n';
 		return ExitCode::Error;
 	}
 

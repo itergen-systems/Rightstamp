@@ -38,6 +38,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <sys/stat.h>
 #endif
 
 namespace {
@@ -1124,3 +1126,169 @@ text = "Copyright (c) {{ startYear }}{% if endYear > startYear %}-{{ endYear }}{
 	}
 #endif
 }
+
+TEST_CASE("CLI sanitizes newlines and ESC in printed paths", "[app][e2e][security]") {
+	const TempGitRepo repo{"sanitize_output"};
+	repo.writeFile("rightstamp.toml", R"toml(
+excludes = ["rightstamp.toml"]
+
+[[license]]
+name = "proprietary"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }} Example Ltd."
+)toml");
+	repo.runGitOk({"add", "--", "rightstamp.toml"});
+	repo.commitAt("init", "2026-01-10T12:00:00+00:00");
+
+	SECTION("missing explicit paths with newline and ESC are escaped on stderr") {
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 4> args{
+		    "check", "--", "missing\nneeds update: fake.cpp", "\x1B[31mmissing.cpp"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Error);
+		REQUIRE(out.str().empty());
+		REQUIRE(err.str().find('\x1B') == std::string::npos);
+		REQUIRE(err.str().find("\nneeds update:") == std::string::npos);
+		REQUIRE(err.str().find(R"(missing\nneeds update: fake.cpp)") != std::string::npos);
+		REQUIRE(err.str().find(R"(\x1b[31mmissing.cpp)") != std::string::npos);
+	}
+
+#ifndef _WIN32
+	SECTION("actual files with newline and ESC in their names cannot forge stdout lines") {
+		const std::string nlName = "a\nneeds update: fake.cpp";
+		const std::string escName = "\x1B[31mreal.cpp";
+		repo.writeFile(nlName, "int a() { return 0; }\n");
+		repo.writeFile(escName, "int b() { return 1; }\n");
+		repo.runGitOk({"--literal-pathspecs", "add", "--", nlName, escName});
+		repo.commitAt("add special names", "2026-02-01T12:00:00+00:00");
+
+		{
+			std::ostringstream out;
+			std::ostringstream err;
+			const std::array<std::string_view, 1> args{"check"};
+			REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::ChangesNeeded);
+			REQUIRE(err.str().empty());
+			REQUIRE(out.str().find('\x1B') == std::string::npos);
+			REQUIRE(out.str().find("\nneeds update: fake.cpp") == std::string::npos);
+			REQUIRE(out.str().find(R"(needs update: a\nneeds update: fake.cpp)") != std::string::npos);
+			REQUIRE(out.str().find(R"(needs update: \x1b[31mreal.cpp)") != std::string::npos);
+		}
+		{
+			std::ostringstream out;
+			std::ostringstream err;
+			const std::array<std::string_view, 1> args{"fix"};
+			REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+			REQUIRE(err.str().empty());
+			REQUIRE(out.str().find('\x1B') == std::string::npos);
+			REQUIRE(out.str().find(R"(updated: a\nneeds update: fake.cpp)") != std::string::npos);
+			REQUIRE(out.str().find(R"(updated: \x1b[31mreal.cpp)") != std::string::npos);
+		}
+		{
+			std::ostringstream out;
+			std::ostringstream err;
+			const std::array<std::string_view, 2> args{"check", "--verbose"};
+			REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+			REQUIRE(err.str().empty());
+			REQUIRE(out.str().find('\x1B') == std::string::npos);
+			REQUIRE(out.str().find(R"(unchanged: a\nneeds update: fake.cpp)") != std::string::npos);
+			REQUIRE(out.str().find(R"(unchanged: \x1b[31mreal.cpp)") != std::string::npos);
+		}
+	}
+#endif
+}
+
+#ifndef _WIN32
+TEST_CASE("CLI rejects explicit FIFO targets and --config FIFOs without hanging", "[app][e2e][security]") {
+	const TempGitRepo repo{"fifo_targets"};
+	repo.writeFile("rightstamp.toml", R"toml(
+excludes = ["rightstamp.toml"]
+
+[[license]]
+name = "proprietary"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }} Example Ltd."
+)toml");
+	repo.runGitOk({"add", "--", "rightstamp.toml"});
+	repo.commitAt("init", "2026-01-10T12:00:00+00:00");
+
+	const std::filesystem::path cppFifo = repo.path / "pipe.cpp";
+	const std::filesystem::path bareFifo = repo.path / "myfifo";
+	const std::filesystem::path cfgFifo = repo.path / "cfg.toml";
+	REQUIRE(::mkfifo(cppFifo.c_str(), 0600) == 0);
+	REQUIRE(::mkfifo(bareFifo.c_str(), 0600) == 0);
+	REQUIRE(::mkfifo(cfgFifo.c_str(), 0600) == 0);
+
+	for (const std::string_view cmd : {"check", "fix"}) {
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 4> args{cmd, "--", "pipe.cpp", "myfifo"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Error);
+		REQUIRE(err.str().find("pipe.cpp") != std::string::npos);
+		REQUIRE(err.str().find("myfifo") != std::string::npos);
+		REQUIRE(err.str().find("path is not a regular file") != std::string::npos);
+	}
+
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 3> args{"check", "--config", "cfg.toml"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Error);
+		REQUIRE(err.str().find("regular file") != std::string::npos);
+	}
+}
+#endif
+
+#ifdef _WIN32
+TEST_CASE("CLI resolves canonical on-disk casing on Windows for excludes, deduplication, and history",
+    "[app][e2e][security]") {
+	const TempGitRepo repo{"windows_canonical_leaf"};
+	repo.writeFile("rightstamp.toml", R"toml(
+excludes = ["rightstamp.toml", "generated.c", "src/generated.c", "vendor/**"]
+
+[[license]]
+name = "proprietary"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }}{% if endYear > startYear %}-{{ endYear }}{% endif %} Example Ltd."
+)toml");
+
+	const std::string genBody = "int gen(void) { return 0; }\n";
+	repo.writeFile("generated.c", genBody);
+	repo.writeFile("src/generated.c", genBody);
+	repo.writeFile("vendor/gen.c", genBody);
+	repo.writeFile("src/main.c", "int main(void) { return 1; }\n");
+	repo.runGitOk({"add", "."});
+	repo.commitAt("init 2022", "2022-05-01T12:00:00+00:00");
+
+	for (const std::string_view cmd : {"check", "fix"}) {
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 6> args{
+		    cmd, "--", "GENERATED.C", "SRC/GENERATED.C", "VENDOR/GEN.C", "generated.c."};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(out.str().empty());
+		REQUIRE(err.str().empty());
+	}
+
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 3> args{"fix", "--", "generated.c::$DATA"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Error);
+		REQUIRE(err.str().find("alternate data streams are not allowed") != std::string::npos);
+	}
+
+	REQUIRE(repo.readFile("generated.c") == genBody);
+	REQUIRE(repo.readFile("src/generated.c") == genBody);
+	REQUIRE(repo.readFile("vendor/gen.c") == genBody);
+
+	{
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 4> args{"fix", "--", "SRC/MAIN.C", "src/main.c"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
+		REQUIRE(err.str().empty());
+		REQUIRE(out.str() == "updated: src/main.c\n");
+		REQUIRE(repo.readFile("src/main.c").find("Copyright (c) 2022-2026 Example Ltd.") != std::string::npos);
+	}
+}
+#endif
