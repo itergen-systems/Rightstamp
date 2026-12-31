@@ -106,3 +106,14 @@ add_test(
 		"-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
 		-P "${CMAKE_SOURCE_DIR}/cmake/checkFilenames.cmake"
 )
+
+if(WIN32)
+	add_test(
+		NAME installPs1Hardening
+		COMMAND powershell.exe -NoProfile -NonInteractive -Command
+			"& ([scriptblock]::Create([System.IO.File]::ReadAllText($env:RIGHTSTAMP_TEST_SCRIPT))) -RepoRoot $env:RIGHTSTAMP_REPO_ROOT"
+	)
+	set_tests_properties(installPs1Hardening PROPERTIES
+		ENVIRONMENT "RIGHTSTAMP_TEST_SCRIPT=${CMAKE_SOURCE_DIR}/tests/self/installPs1Test.ps1;RIGHTSTAMP_REPO_ROOT=${CMAKE_SOURCE_DIR}"
+	)
+endif()
