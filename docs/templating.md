@@ -123,3 +123,18 @@ Example:
 Module: {{ filepath | regexExtract('^modules/([^/]+)/', 1) | upper | default('CORE') }}
 Authors: {{ authors | unique | join(', ') ?? props.owner }}
 ```
+
+## 5. Resource Limits
+
+To protect against runaway or malicious templates, the templating engine enforces the following default limits:
+
+| Limit | Default | Description |
+|---|---|---|
+| Block nesting depth | `64` | Maximum nested `{% if %}` / `{% for %}` blocks (`elif` branches stay at the same depth) |
+| Expression depth | `64` | Maximum expression nesting and AST depth (covers `(...)`, `[...]`, `not`, unary `-`, filter arguments, and chained `\|`, `or`, `and`, `??`) |
+| Rendered output size | `1 MiB` | Maximum byte length of the rendered output |
+| Intermediate value size | `1 MiB` | Maximum byte size of any string or list value produced during evaluation |
+| Total `set` variable storage | `4 MiB` | Maximum combined byte size of all `{% set %}` variables in a single render |
+| Evaluation steps | `100,000` | Maximum combined AST node, loop iteration, and expression evaluations per render |
+
+Exceeding any limit fails cleanly with a parse or render error. Invalid `regexReplace` replacement strings (for example, referencing a nonexistent capture group such as `\9`) also return a render error.

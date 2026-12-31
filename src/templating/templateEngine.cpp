@@ -52,6 +52,42 @@ TemplateError makeError(SourceLoc loc, std::string message) {
 	return TemplateError{.line = loc.line, .column = loc.column, .message = std::move(message)};
 }
 
+TemplateError makeDepthError(SourceLoc loc, std::string_view kind, std::size_t limit) {
+	return makeError(loc, std::string{kind} + " depth exceeds maximum of " + std::to_string(limit));
+}
+
+TemplateError makeSizeError(SourceLoc loc, std::string_view kind, std::size_t limit) {
+	return makeError(loc, std::string{kind} + " exceeds maximum size of " + std::to_string(limit) + " bytes");
+}
+
+bool canFitBytes(std::size_t current, std::size_t additional, std::size_t limit) noexcept {
+	return additional <= limit && current <= limit - additional;
+}
+
+std::size_t saturatingAdd(std::size_t lhs, std::size_t rhs) noexcept {
+	constexpr std::size_t maxVal = std::numeric_limits<std::size_t>::max();
+	return (lhs > maxVal - rhs) ? maxVal : (lhs + rhs);
+}
+
+class DepthScope {
+  public:
+	explicit DepthScope(std::size_t* depthCounter) noexcept : counter(depthCounter) {
+		++(*counter);
+	}
+
+	~DepthScope() {
+		--(*counter);
+	}
+
+	DepthScope(const DepthScope&) = delete;
+	DepthScope& operator=(const DepthScope&) = delete;
+	DepthScope(DepthScope&&) = delete;
+	DepthScope& operator=(DepthScope&&) = delete;
+
+  private:
+	std::size_t* counter = nullptr;
+};
+
 std::optional<std::int64_t> parseSignedInt64(std::string_view text) {
 	if (text.empty()) {
 		return std::nullopt;
@@ -149,6 +185,7 @@ struct FilterExpr {
 
 struct Expr {
 	SourceLoc loc;
+	std::size_t depth = 1U;
 	std::variant<LiteralExpr, VariableExpr, ListExpr, UnaryNotExpr, UnaryNegExpr, BinaryExpr, FilterExpr> node;
 };
 
@@ -784,7 +821,7 @@ util::Result<std::vector<Token>, TemplateError> lexExpression(std::string_view i
 
 class ExprParser {
   public:
-	explicit ExprParser(std::span<const Token> tokenSpan) : tokens(tokenSpan) {}
+	ExprParser(std::span<const Token> tokenSpan, std::size_t maxDepth) : tokens(tokenSpan), maxExprDepth(maxDepth) {}
 
 	[[nodiscard]] const Token& peek(std::size_t offset = 0) const {
 		const std::size_t idx = std::min(pos + offset, tokens.size() - 1);
@@ -816,6 +853,33 @@ class ExprParser {
 	}
 
   private:
+	[[nodiscard]] std::optional<TemplateError> checkNestingLimit(SourceLoc loc) const {
+		if (parseDepth >= maxExprDepth) {
+			return makeDepthError(loc, "expression nesting", maxExprDepth);
+		}
+		return std::nullopt;
+	}
+
+	[[nodiscard]] std::optional<TemplateError> checkExprDepth(std::size_t depth, SourceLoc loc) const {
+		if (depth > maxExprDepth) {
+			return makeDepthError(loc, "expression", maxExprDepth);
+		}
+		return std::nullopt;
+	}
+
+	[[nodiscard]] util::Result<ExprPtr, TemplateError> makeBinaryNode(
+	    BinaryOp op, SourceLoc opLoc, ExprPtr lhs, ExprPtr rhs) const {
+		const std::size_t newDepth = 1U + std::max(lhs->depth, rhs->depth);
+		if (auto err = checkExprDepth(newDepth, opLoc); err.has_value()) {
+			return util::Result<ExprPtr, TemplateError>::err(std::move(*err));
+		}
+		auto combined = std::make_unique<Expr>();
+		combined->loc = opLoc;
+		combined->depth = newDepth;
+		combined->node = BinaryExpr{.op = op, .lhs = std::move(lhs), .rhs = std::move(rhs)};
+		return util::Result<ExprPtr, TemplateError>::ok(std::move(combined));
+	}
+
 	util::Result<ExprPtr, TemplateError> parseFallback() {
 		auto left = parseOr();
 		if (!left) {
@@ -827,11 +891,10 @@ class ExprParser {
 			if (!right) {
 				return right;
 			}
-			auto combined = std::make_unique<Expr>();
-			combined->loc = opLoc;
-			combined->node =
-			    BinaryExpr{.op = BinaryOp::Fallback, .lhs = std::move(left).value(), .rhs = std::move(right).value()};
-			left = util::Result<ExprPtr, TemplateError>::ok(std::move(combined));
+			left = makeBinaryNode(BinaryOp::Fallback, opLoc, std::move(left).value(), std::move(right).value());
+			if (!left) {
+				return left;
+			}
 		}
 		return left;
 	}
@@ -847,11 +910,10 @@ class ExprParser {
 			if (!right) {
 				return right;
 			}
-			auto combined = std::make_unique<Expr>();
-			combined->loc = opLoc;
-			combined->node =
-			    BinaryExpr{.op = BinaryOp::Or, .lhs = std::move(left).value(), .rhs = std::move(right).value()};
-			left = util::Result<ExprPtr, TemplateError>::ok(std::move(combined));
+			left = makeBinaryNode(BinaryOp::Or, opLoc, std::move(left).value(), std::move(right).value());
+			if (!left) {
+				return left;
+			}
 		}
 		return left;
 	}
@@ -867,11 +929,10 @@ class ExprParser {
 			if (!right) {
 				return right;
 			}
-			auto combined = std::make_unique<Expr>();
-			combined->loc = opLoc;
-			combined->node =
-			    BinaryExpr{.op = BinaryOp::And, .lhs = std::move(left).value(), .rhs = std::move(right).value()};
-			left = util::Result<ExprPtr, TemplateError>::ok(std::move(combined));
+			left = makeBinaryNode(BinaryOp::And, opLoc, std::move(left).value(), std::move(right).value());
+			if (!left) {
+				return left;
+			}
 		}
 		return left;
 	}
@@ -879,12 +940,25 @@ class ExprParser {
 	util::Result<ExprPtr, TemplateError> parseNot() {
 		if (peek().kind == TokenKind::KwNot) {
 			const SourceLoc opLoc = advance().loc;
-			auto operand = parseNot();
+			if (auto err = checkNestingLimit(opLoc); err.has_value()) {
+				return util::Result<ExprPtr, TemplateError>::err(std::move(*err));
+			}
+			util::Result<ExprPtr, TemplateError> operand =
+			    util::Result<ExprPtr, TemplateError>::err(makeError(opLoc, ""));
+			{
+				const DepthScope depthGuard{&parseDepth};
+				operand = parseNot();
+			}
 			if (!operand) {
 				return operand;
 			}
+			const std::size_t newDepth = 1U + operand.value()->depth;
+			if (auto err = checkExprDepth(newDepth, opLoc); err.has_value()) {
+				return util::Result<ExprPtr, TemplateError>::err(std::move(*err));
+			}
 			auto node = std::make_unique<Expr>();
 			node->loc = opLoc;
+			node->depth = newDepth;
 			node->node = UnaryNotExpr{.operand = std::move(operand).value()};
 			return util::Result<ExprPtr, TemplateError>::ok(std::move(node));
 		}
@@ -945,13 +1019,14 @@ class ExprParser {
 		if (!right) {
 			return right;
 		}
-		auto combined = std::make_unique<Expr>();
-		combined->loc = opLoc;
-		combined->node = BinaryExpr{.op = *op, .lhs = std::move(left).value(), .rhs = std::move(right).value()};
-		return util::Result<ExprPtr, TemplateError>::ok(std::move(combined));
+		return makeBinaryNode(*op, opLoc, std::move(left).value(), std::move(right).value());
 	}
 
-	util::Result<std::vector<ExprPtr>, TemplateError> parseFilterArgs() {
+	util::Result<std::vector<ExprPtr>, TemplateError> parseFilterArgs(SourceLoc openLoc) {
+		if (auto err = checkNestingLimit(openLoc); err.has_value()) {
+			return util::Result<std::vector<ExprPtr>, TemplateError>::err(std::move(*err));
+		}
+		const DepthScope depthGuard{&parseDepth};
 		std::vector<ExprPtr> args;
 		if (peek().kind != TokenKind::RParen) {
 			while (true) {
@@ -988,16 +1063,27 @@ class ExprParser {
 			std::string filterName = advance().text;
 
 			std::vector<ExprPtr> args;
-			if (match(TokenKind::LParen)) {
-				auto parsedArgs = parseFilterArgs();
+			if (peek().kind == TokenKind::LParen) {
+				const SourceLoc openLoc = advance().loc;
+				auto parsedArgs = parseFilterArgs(openLoc);
 				if (!parsedArgs) {
 					return util::Result<ExprPtr, TemplateError>::err(std::move(parsedArgs).error());
 				}
 				args = std::move(parsedArgs).value();
 			}
 
+			std::size_t maxChildDepth = expr.value()->depth;
+			for (const ExprPtr& arg : args) {
+				maxChildDepth = std::max(maxChildDepth, arg->depth);
+			}
+			const std::size_t newDepth = 1U + maxChildDepth;
+			if (auto err = checkExprDepth(newDepth, nameTok.loc); err.has_value()) {
+				return util::Result<ExprPtr, TemplateError>::err(std::move(*err));
+			}
+
 			auto node = std::make_unique<Expr>();
 			node->loc = nameTok.loc;
+			node->depth = newDepth;
 			node->node = FilterExpr{
 			    .input = std::move(expr).value(), .filterName = std::move(filterName), .args = std::move(args)};
 			expr = util::Result<ExprPtr, TemplateError>::ok(std::move(node));
@@ -1009,12 +1095,25 @@ class ExprParser {
 	util::Result<ExprPtr, TemplateError> parseUnary() {
 		if (peek().kind == TokenKind::Minus) {
 			const SourceLoc loc = advance().loc;
-			auto operand = parsePrimary();
+			if (auto err = checkNestingLimit(loc); err.has_value()) {
+				return util::Result<ExprPtr, TemplateError>::err(std::move(*err));
+			}
+			util::Result<ExprPtr, TemplateError> operand =
+			    util::Result<ExprPtr, TemplateError>::err(makeError(loc, ""));
+			{
+				const DepthScope depthGuard{&parseDepth};
+				operand = parsePrimary();
+			}
 			if (!operand) {
 				return operand;
 			}
+			const std::size_t newDepth = 1U + operand.value()->depth;
+			if (auto err = checkExprDepth(newDepth, loc); err.has_value()) {
+				return util::Result<ExprPtr, TemplateError>::err(std::move(*err));
+			}
 			auto node = std::make_unique<Expr>();
 			node->loc = loc;
+			node->depth = newDepth;
 			node->node = UnaryNegExpr{.operand = std::move(operand).value()};
 			return util::Result<ExprPtr, TemplateError>::ok(std::move(node));
 		}
@@ -1022,14 +1121,20 @@ class ExprParser {
 	}
 
 	util::Result<ExprPtr, TemplateError> parseListLiteral(SourceLoc openLoc) {
+		if (auto err = checkNestingLimit(openLoc); err.has_value()) {
+			return util::Result<ExprPtr, TemplateError>::err(std::move(*err));
+		}
+		const DepthScope depthGuard{&parseDepth};
 		advance(); // consume '['
 		std::vector<ExprPtr> elements;
+		std::size_t maxElemDepth = 0U;
 		if (peek().kind != TokenKind::RBracket) {
 			while (true) {
 				auto elem = parseExpr();
 				if (!elem) {
 					return elem;
 				}
+				maxElemDepth = std::max(maxElemDepth, elem.value()->depth);
 				elements.push_back(std::move(elem).value());
 				if (!match(TokenKind::Comma)) {
 					break;
@@ -1040,8 +1145,13 @@ class ExprParser {
 			return util::Result<ExprPtr, TemplateError>::err(
 			    makeError(peek().loc, "expected ']' to close list literal"));
 		}
+		const std::size_t newDepth = 1U + maxElemDepth;
+		if (auto err = checkExprDepth(newDepth, openLoc); err.has_value()) {
+			return util::Result<ExprPtr, TemplateError>::err(std::move(*err));
+		}
 		auto node = std::make_unique<Expr>();
 		node->loc = openLoc;
+		node->depth = newDepth;
 		node->node = ListExpr{.elements = std::move(elements)};
 		return util::Result<ExprPtr, TemplateError>::ok(std::move(node));
 	}
@@ -1057,8 +1167,12 @@ class ExprParser {
 			}
 			path.push_back(advance().text);
 		}
+		if (auto err = checkExprDepth(1U, startLoc); err.has_value()) {
+			return util::Result<ExprPtr, TemplateError>::err(std::move(*err));
+		}
 		auto node = std::make_unique<Expr>();
 		node->loc = startLoc;
+		node->depth = 1U;
 		node->node = VariableExpr{.path = std::move(path)};
 		return util::Result<ExprPtr, TemplateError>::ok(std::move(node));
 	}
@@ -1069,8 +1183,12 @@ class ExprParser {
 		if (tok.kind == TokenKind::String || tok.kind == TokenKind::Integer || tok.kind == TokenKind::KwTrue ||
 		    tok.kind == TokenKind::KwFalse) {
 			advance();
+			if (auto err = checkExprDepth(1U, tok.loc); err.has_value()) {
+				return util::Result<ExprPtr, TemplateError>::err(std::move(*err));
+			}
 			auto node = std::make_unique<Expr>();
 			node->loc = tok.loc;
+			node->depth = 1U;
 			if (tok.kind == TokenKind::String) {
 				node->node = LiteralExpr{.value = TemplateValue{tok.text}};
 			} else if (tok.kind == TokenKind::Integer) {
@@ -1086,8 +1204,16 @@ class ExprParser {
 		}
 
 		if (tok.kind == TokenKind::LParen) {
-			advance();
-			auto inner = parseExpr();
+			const SourceLoc openLoc = advance().loc;
+			if (auto err = checkNestingLimit(openLoc); err.has_value()) {
+				return util::Result<ExprPtr, TemplateError>::err(std::move(*err));
+			}
+			util::Result<ExprPtr, TemplateError> inner =
+			    util::Result<ExprPtr, TemplateError>::err(makeError(openLoc, ""));
+			{
+				const DepthScope depthGuard{&parseDepth};
+				inner = parseExpr();
+			}
 			if (!inner) {
 				return inner;
 			}
@@ -1106,7 +1232,9 @@ class ExprParser {
 	}
 
 	std::span<const Token> tokens;
-	std::size_t pos = 0;
+	std::size_t pos = 0U;
+	std::size_t parseDepth = 0U;
+	std::size_t maxExprDepth = 0U;
 };
 
 // ============================================================================
@@ -1138,15 +1266,15 @@ StopReason ifCloserStopReason(TokenKind head) {
 	return StopReason::Endif;
 }
 
-util::Result<BlockParseResult, TemplateError> parseBlock(
-    const std::vector<Chunk>& chunks, std::size_t& index, bool allowIfClosers, bool allowForCloser);
+util::Result<BlockParseResult, TemplateError> parseBlock(const std::vector<Chunk>& chunks, std::size_t& index,
+    bool allowIfClosers, bool allowForCloser, std::size_t blockDepth, const TemplateLimits& limits);
 
-util::Result<NodePtr, TemplateError> parseExpressionNode(const Chunk& chunk) {
+util::Result<NodePtr, TemplateError> parseExpressionNode(const Chunk& chunk, const TemplateLimits& limits) {
 	auto lexed = lexExpression(chunk.content, chunk.loc);
 	if (!lexed) {
 		return util::Result<NodePtr, TemplateError>::err(std::move(lexed).error());
 	}
-	ExprParser parser{lexed.value()};
+	ExprParser parser{lexed.value(), limits.maxExprDepth};
 	auto expr = parser.parseExpr();
 	if (!expr) {
 		return util::Result<NodePtr, TemplateError>::err(std::move(expr).error());
@@ -1163,8 +1291,9 @@ util::Result<NodePtr, TemplateError> parseExpressionNode(const Chunk& chunk) {
 	return util::Result<NodePtr, TemplateError>::ok(std::move(node));
 }
 
-util::Result<ExprPtr, TemplateError> parseConditionTokens(std::span<const Token> tokens, std::string_view stmtName) {
-	ExprParser condParser{tokens};
+util::Result<ExprPtr, TemplateError> parseConditionTokens(
+    std::span<const Token> tokens, std::string_view stmtName, const TemplateLimits& limits) {
+	ExprParser condParser{tokens, limits.maxExprDepth};
 	condParser.advance(); // consume 'if' or 'elif'
 	auto cond = condParser.parseExpr();
 	if (!cond) {
@@ -1179,7 +1308,7 @@ util::Result<ExprPtr, TemplateError> parseConditionTokens(std::span<const Token>
 }
 
 std::optional<TemplateError> handleIfStopBranch(
-    BlockParseResult& parsedBranch, ExprPtr& currentCond, bool& inElse, bool& finished) {
+    BlockParseResult& parsedBranch, ExprPtr& currentCond, bool& inElse, bool& finished, const TemplateLimits& limits) {
 	if (parsedBranch.stop == StopReason::Endif) {
 		if (parsedBranch.stopTokens.size() > 2) {
 			return makeError(parsedBranch.stopTokens[1].loc, "unexpected token after 'endif'");
@@ -1192,7 +1321,7 @@ std::optional<TemplateError> handleIfStopBranch(
 		if (inElse) {
 			return makeError(parsedBranch.stopLoc, "'elif' cannot appear after 'else'");
 		}
-		auto elifCond = parseConditionTokens(parsedBranch.stopTokens, "elif");
+		auto elifCond = parseConditionTokens(parsedBranch.stopTokens, "elif", limits);
 		if (!elifCond) {
 			return std::move(elifCond).error();
 		}
@@ -1210,9 +1339,13 @@ std::optional<TemplateError> handleIfStopBranch(
 	return std::nullopt;
 }
 
-util::Result<NodePtr, TemplateError> parseIfStatement(
-    const std::vector<Chunk>& chunks, std::size_t& index, const std::vector<Token>& headerTokens, SourceLoc ifLoc) {
-	auto firstCond = parseConditionTokens(headerTokens, "if");
+util::Result<NodePtr, TemplateError> parseIfStatement(const std::vector<Chunk>& chunks, std::size_t& index,
+    const std::vector<Token>& headerTokens, SourceLoc ifLoc, std::size_t blockDepth, const TemplateLimits& limits) {
+	if (blockDepth >= limits.maxBlockDepth) {
+		return util::Result<NodePtr, TemplateError>::err(
+		    makeDepthError(ifLoc, "template block nesting", limits.maxBlockDepth));
+	}
+	auto firstCond = parseConditionTokens(headerTokens, "if", limits);
 	if (!firstCond) {
 		return util::Result<NodePtr, TemplateError>::err(std::move(firstCond).error());
 	}
@@ -1224,7 +1357,7 @@ util::Result<NodePtr, TemplateError> parseIfStatement(
 	bool finished = false;
 
 	while (!finished) {
-		auto branch = parseBlock(chunks, index, true, false);
+		auto branch = parseBlock(chunks, index, true, false, blockDepth + 1U, limits);
 		if (!branch) {
 			return util::Result<NodePtr, TemplateError>::err(std::move(branch).error());
 		}
@@ -1242,7 +1375,7 @@ util::Result<NodePtr, TemplateError> parseIfStatement(
 			    makeError(ifLoc, "unclosed 'if' block (missing '{% endif %}')"));
 		}
 
-		if (auto err = handleIfStopBranch(parsedBranch, currentCond, inElse, finished); err.has_value()) {
+		if (auto err = handleIfStopBranch(parsedBranch, currentCond, inElse, finished, limits); err.has_value()) {
 			return util::Result<NodePtr, TemplateError>::err(std::move(*err));
 		}
 	}
@@ -1253,9 +1386,13 @@ util::Result<NodePtr, TemplateError> parseIfStatement(
 	return util::Result<NodePtr, TemplateError>::ok(std::move(node));
 }
 
-util::Result<NodePtr, TemplateError> parseForStatement(
-    const std::vector<Chunk>& chunks, std::size_t& index, const std::vector<Token>& headerTokens, SourceLoc forLoc) {
-	ExprParser forParser{headerTokens};
+util::Result<NodePtr, TemplateError> parseForStatement(const std::vector<Chunk>& chunks, std::size_t& index,
+    const std::vector<Token>& headerTokens, SourceLoc forLoc, std::size_t blockDepth, const TemplateLimits& limits) {
+	if (blockDepth >= limits.maxBlockDepth) {
+		return util::Result<NodePtr, TemplateError>::err(
+		    makeDepthError(forLoc, "template block nesting", limits.maxBlockDepth));
+	}
+	ExprParser forParser{headerTokens, limits.maxExprDepth};
 	forParser.advance(); // consume 'for'
 
 	const Token& varTok = forParser.peek();
@@ -1281,7 +1418,7 @@ util::Result<NodePtr, TemplateError> parseForStatement(
 	}
 
 	++index;
-	auto body = parseBlock(chunks, index, false, true);
+	auto body = parseBlock(chunks, index, false, true, blockDepth + 1U, limits);
 	if (!body) {
 		return util::Result<NodePtr, TemplateError>::err(std::move(body).error());
 	}
@@ -1298,8 +1435,9 @@ util::Result<NodePtr, TemplateError> parseForStatement(
 	return util::Result<NodePtr, TemplateError>::ok(std::move(node));
 }
 
-util::Result<NodePtr, TemplateError> parseSetStatement(const std::vector<Token>& headerTokens, SourceLoc setLoc) {
-	ExprParser setParser{headerTokens};
+util::Result<NodePtr, TemplateError> parseSetStatement(
+    const std::vector<Token>& headerTokens, SourceLoc setLoc, const TemplateLimits& limits) {
+	ExprParser setParser{headerTokens, limits.maxExprDepth};
 	setParser.advance(); // consume 'set'
 
 	const Token& varTok = setParser.peek();
@@ -1370,17 +1508,17 @@ util::Result<BlockParseResult, TemplateError> finishBlockCloser(const std::vecto
 	return util::Result<BlockParseResult, TemplateError>::ok(std::move(result));
 }
 
-util::Result<NodePtr, TemplateError> parseStatementNode(
-    const std::vector<Chunk>& chunks, std::size_t& index, const std::vector<Token>& tokens, SourceLoc loc) {
+util::Result<NodePtr, TemplateError> parseStatementNode(const std::vector<Chunk>& chunks, std::size_t& index,
+    const std::vector<Token>& tokens, SourceLoc loc, std::size_t blockDepth, const TemplateLimits& limits) {
 	const TokenKind head = tokens[0].kind;
 	if (head == TokenKind::KwIf) {
-		return parseIfStatement(chunks, index, tokens, loc);
+		return parseIfStatement(chunks, index, tokens, loc, blockDepth, limits);
 	}
 	if (head == TokenKind::KwFor) {
-		return parseForStatement(chunks, index, tokens, loc);
+		return parseForStatement(chunks, index, tokens, loc, blockDepth, limits);
 	}
 	if (head == TokenKind::KwSet) {
-		auto node = parseSetStatement(tokens, loc);
+		auto node = parseSetStatement(tokens, loc, limits);
 		if (node) {
 			++index;
 		}
@@ -1389,8 +1527,8 @@ util::Result<NodePtr, TemplateError> parseStatementNode(
 	return util::Result<NodePtr, TemplateError>::err(makeError(loc, "unknown statement '" + tokens[0].text + "'"));
 }
 
-util::Result<BlockParseResult, TemplateError> parseBlock(
-    const std::vector<Chunk>& chunks, std::size_t& index, bool allowIfClosers, bool allowForCloser) {
+util::Result<BlockParseResult, TemplateError> parseBlock(const std::vector<Chunk>& chunks, std::size_t& index,
+    bool allowIfClosers, bool allowForCloser, std::size_t blockDepth, const TemplateLimits& limits) {
 	BlockParseResult result;
 
 	while (index < chunks.size()) {
@@ -1403,7 +1541,7 @@ util::Result<BlockParseResult, TemplateError> parseBlock(
 		}
 
 		if (chunk.kind == ChunkKind::Expression) {
-			auto exprNode = parseExpressionNode(chunk);
+			auto exprNode = parseExpressionNode(chunk, limits);
 			if (!exprNode) {
 				return util::Result<BlockParseResult, TemplateError>::err(std::move(exprNode).error());
 			}
@@ -1426,7 +1564,7 @@ util::Result<BlockParseResult, TemplateError> parseBlock(
 			return finishBlockCloser(tokens, chunk.loc, allowIfClosers, allowForCloser, index, result);
 		}
 
-		auto stmtNode = parseStatementNode(chunks, index, tokens, chunk.loc);
+		auto stmtNode = parseStatementNode(chunks, index, tokens, chunk.loc, blockDepth, limits);
 		if (!stmtNode) {
 			return util::Result<BlockParseResult, TemplateError>::err(std::move(stmtNode).error());
 		}
@@ -1447,14 +1585,44 @@ bool isKnownFilterName(std::string_view name) {
 	    name == "toInt" || name == "toString" || name == "min" || name == "max";
 }
 
-util::Result<std::string, TemplateError> requireStringArg(
-    const std::vector<TemplateValue>& args, std::size_t idx, const std::string& filterName, SourceLoc loc) {
-	auto str = args[idx].toString();
-	if (!str.has_value()) {
+util::Result<std::optional<std::string>, TemplateError> boundedToString(
+    const TemplateValue& value, std::size_t maxBytes, SourceLoc loc) {
+	if (!value.isList()) {
+		return util::Result<std::optional<std::string>, TemplateError>::ok(value.toString());
+	}
+
+	const std::vector<std::string>& list = value.asList();
+	constexpr std::string_view sep = ", ";
+	std::string joined;
+	for (std::size_t i = 0U; i < list.size(); ++i) {
+		if (i > 0U) {
+			if (!canFitBytes(joined.size(), sep.size(), maxBytes)) {
+				return util::Result<std::optional<std::string>, TemplateError>::err(
+				    makeSizeError(loc, "template value", maxBytes));
+			}
+			joined.append(sep);
+		}
+		if (!canFitBytes(joined.size(), list[i].size(), maxBytes)) {
+			return util::Result<std::optional<std::string>, TemplateError>::err(
+			    makeSizeError(loc, "template value", maxBytes));
+		}
+		joined.append(list[i]);
+	}
+	return util::Result<std::optional<std::string>, TemplateError>::ok(std::move(joined));
+}
+
+util::Result<std::string, TemplateError> requireStringArg(const std::vector<TemplateValue>& args, std::size_t idx,
+    const std::string& filterName, std::size_t maxValueBytes, SourceLoc loc) {
+	auto strRes = boundedToString(args[idx], maxValueBytes, loc);
+	if (!strRes) {
+		return util::Result<std::string, TemplateError>::err(std::move(strRes).error());
+	}
+	auto& strOpt = strRes.value();
+	if (!strOpt.has_value()) {
 		return util::Result<std::string, TemplateError>::err(
 		    makeError(loc, "filter '" + filterName + "' argument cannot be undefined"));
 	}
-	return util::Result<std::string, TemplateError>::ok(std::move(*str));
+	return util::Result<std::string, TemplateError>::ok(std::move(*strOpt));
 }
 
 std::optional<TemplateError> checkArgCount(
@@ -1465,37 +1633,50 @@ std::optional<TemplateError> checkArgCount(
 	return std::nullopt;
 }
 
-util::Result<TemplateValue, TemplateError> evalConversionOrOrderFilter(
-    const std::string& name, const TemplateValue& input, const std::vector<TemplateValue>& args, SourceLoc loc) {
-	if (name == "toInt") {
-		if (auto err = checkArgCount(args, 0, name, loc); err.has_value()) {
-			return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
-		}
-		if (input.isInt()) {
-			return util::Result<TemplateValue, TemplateError>::ok(input);
-		}
-		if (!input.isString()) {
-			return util::Result<TemplateValue, TemplateError>::ok(TemplateValue::undefined());
-		}
-		std::string_view trimmed = input.asString();
-		while (!trimmed.empty() && isWhitespaceChar(trimmed.front())) {
-			trimmed.remove_prefix(1);
-		}
-		while (!trimmed.empty() && isWhitespaceChar(trimmed.back())) {
-			trimmed.remove_suffix(1);
-		}
-		const auto parsed = parseSignedInt64(trimmed);
-		return util::Result<TemplateValue, TemplateError>::ok(
-		    parsed.has_value() ? TemplateValue{*parsed} : TemplateValue::undefined());
+util::Result<TemplateValue, TemplateError> evalToIntFilter(
+    const TemplateValue& input, const std::vector<TemplateValue>& args, SourceLoc loc) {
+	if (auto err = checkArgCount(args, 0, "toInt", loc); err.has_value()) {
+		return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
 	}
+	if (input.isInt()) {
+		return util::Result<TemplateValue, TemplateError>::ok(input);
+	}
+	if (!input.isString()) {
+		return util::Result<TemplateValue, TemplateError>::ok(TemplateValue::undefined());
+	}
+	std::string_view trimmed = input.asString();
+	while (!trimmed.empty() && isWhitespaceChar(trimmed.front())) {
+		trimmed.remove_prefix(1);
+	}
+	while (!trimmed.empty() && isWhitespaceChar(trimmed.back())) {
+		trimmed.remove_suffix(1);
+	}
+	const auto parsed = parseSignedInt64(trimmed);
+	return util::Result<TemplateValue, TemplateError>::ok(
+	    parsed.has_value() ? TemplateValue{*parsed} : TemplateValue::undefined());
+}
 
+util::Result<TemplateValue, TemplateError> evalToStringFilter(
+    const TemplateValue& input, const std::vector<TemplateValue>& args, std::size_t maxValueBytes, SourceLoc loc) {
+	if (auto err = checkArgCount(args, 0, "toString", loc); err.has_value()) {
+		return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
+	}
+	auto strRes = boundedToString(input, maxValueBytes, loc);
+	if (!strRes) {
+		return util::Result<TemplateValue, TemplateError>::err(std::move(strRes).error());
+	}
+	auto& strOpt = strRes.value();
+	return util::Result<TemplateValue, TemplateError>::ok(
+	    strOpt.has_value() ? TemplateValue{std::move(*strOpt)} : TemplateValue::undefined());
+}
+
+util::Result<TemplateValue, TemplateError> evalConversionOrOrderFilter(const std::string& name,
+    const TemplateValue& input, const std::vector<TemplateValue>& args, std::size_t maxValueBytes, SourceLoc loc) {
+	if (name == "toInt") {
+		return evalToIntFilter(input, args, loc);
+	}
 	if (name == "toString") {
-		if (auto err = checkArgCount(args, 0, name, loc); err.has_value()) {
-			return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
-		}
-		const auto strOpt = input.toString();
-		return util::Result<TemplateValue, TemplateError>::ok(
-		    strOpt.has_value() ? TemplateValue{*strOpt} : TemplateValue::undefined());
+		return evalToStringFilter(input, args, maxValueBytes, loc);
 	}
 
 	// min / max
@@ -1543,27 +1724,49 @@ std::string applyTrim(std::string_view inputStr) {
 }
 
 util::Result<TemplateValue, TemplateError> evalReplaceFilter(
-    const std::string& inputStr, const std::vector<TemplateValue>& args, SourceLoc loc) {
+    const std::string& inputStr, const std::vector<TemplateValue>& args, std::size_t maxValueBytes, SourceLoc loc) {
 	if (auto err = checkArgCount(args, 2, "replace", loc); err.has_value()) {
 		return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
 	}
-	auto from = requireStringArg(args, 0, "replace", loc);
+	auto from = requireStringArg(args, 0, "replace", maxValueBytes, loc);
 	if (!from) {
 		return util::Result<TemplateValue, TemplateError>::err(std::move(from).error());
 	}
-	auto to = requireStringArg(args, 1, "replace", loc);
+	auto to = requireStringArg(args, 1, "replace", maxValueBytes, loc);
 	if (!to) {
 		return util::Result<TemplateValue, TemplateError>::err(std::move(to).error());
 	}
-	std::string str = inputStr;
-	if (!from.value().empty()) {
-		std::size_t pos = 0;
-		while ((pos = str.find(from.value(), pos)) != std::string::npos) {
-			str.replace(pos, from.value().size(), to.value());
-			pos += to.value().size();
-		}
+	const std::string_view needle = from.value();
+	const std::string_view replacement = to.value();
+	if (needle.empty()) {
+		return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{inputStr});
 	}
-	return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{std::move(str)});
+
+	std::string out;
+	std::size_t pos = 0U;
+	while (pos < inputStr.size()) {
+		const std::size_t found = inputStr.find(needle, pos);
+		if (found == std::string::npos) {
+			break;
+		}
+		const std::size_t sliceLen = found - pos;
+		if (!canFitBytes(out.size(), sliceLen, maxValueBytes)) {
+			return util::Result<TemplateValue, TemplateError>::err(makeSizeError(loc, "template value", maxValueBytes));
+		}
+		out.append(inputStr, pos, sliceLen);
+		if (!canFitBytes(out.size(), replacement.size(), maxValueBytes)) {
+			return util::Result<TemplateValue, TemplateError>::err(makeSizeError(loc, "template value", maxValueBytes));
+		}
+		out.append(replacement);
+		pos = found + needle.size();
+	}
+
+	const std::size_t tailLen = inputStr.size() - pos;
+	if (!canFitBytes(out.size(), tailLen, maxValueBytes)) {
+		return util::Result<TemplateValue, TemplateError>::err(makeSizeError(loc, "template value", maxValueBytes));
+	}
+	out.append(inputStr, pos, tailLen);
+	return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{std::move(out)});
 }
 
 util::Result<TemplateValue, TemplateError> evalZeroArgStringFilter(
@@ -1586,20 +1789,23 @@ util::Result<TemplateValue, TemplateError> evalZeroArgStringFilter(
 	return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{std::move(str)});
 }
 
-util::Result<TemplateValue, TemplateError> evalStringFilter(
-    const std::string& name, const std::string& inputStr, const std::vector<TemplateValue>& args, SourceLoc loc) {
+util::Result<TemplateValue, TemplateError> evalStringFilter(const std::string& name, const std::string& inputStr,
+    const std::vector<TemplateValue>& args, std::size_t maxValueBytes, SourceLoc loc) {
 	if (name == "upper" || name == "lower" || name == "trim" || name == "title") {
 		return evalZeroArgStringFilter(name, inputStr, args, loc);
 	}
 	if (name == "replace") {
-		return evalReplaceFilter(inputStr, args, loc);
+		return evalReplaceFilter(inputStr, args, maxValueBytes, loc);
 	}
 	if (auto err = checkArgCount(args, 1, name, loc); err.has_value()) {
 		return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
 	}
-	auto affix = requireStringArg(args, 0, name, loc);
+	auto affix = requireStringArg(args, 0, name, maxValueBytes, loc);
 	if (!affix) {
 		return util::Result<TemplateValue, TemplateError>::err(std::move(affix).error());
+	}
+	if (!canFitBytes(inputStr.size(), affix.value().size(), maxValueBytes)) {
+		return util::Result<TemplateValue, TemplateError>::err(makeSizeError(loc, "template value", maxValueBytes));
 	}
 	if (name == "prefix") {
 		return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{affix.value() + inputStr});
@@ -1607,23 +1813,30 @@ util::Result<TemplateValue, TemplateError> evalStringFilter(
 	return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{inputStr + affix.value()});
 }
 
-util::Result<TemplateValue, TemplateError> evalJoinFilter(
-    const std::vector<std::string>& list, const std::vector<TemplateValue>& args, SourceLoc loc) {
+util::Result<TemplateValue, TemplateError> evalJoinFilter(const std::vector<std::string>& list,
+    const std::vector<TemplateValue>& args, std::size_t maxValueBytes, SourceLoc loc) {
 	if (args.size() > 1) {
 		return util::Result<TemplateValue, TemplateError>::err(makeError(loc, "filter 'join' accepts 0 or 1 argument"));
 	}
 	std::string sep = ", ";
 	if (args.size() == 1) {
-		auto sepStr = requireStringArg(args, 0, "join", loc);
+		auto sepStr = requireStringArg(args, 0, "join", maxValueBytes, loc);
 		if (!sepStr) {
 			return util::Result<TemplateValue, TemplateError>::err(std::move(sepStr).error());
 		}
 		sep = std::move(sepStr).value();
 	}
 	std::string joined;
-	for (std::size_t i = 0; i < list.size(); ++i) {
-		if (i > 0) {
+	for (std::size_t i = 0U; i < list.size(); ++i) {
+		if (i > 0U) {
+			if (!canFitBytes(joined.size(), sep.size(), maxValueBytes)) {
+				return util::Result<TemplateValue, TemplateError>::err(
+				    makeSizeError(loc, "template value", maxValueBytes));
+			}
 			joined.append(sep);
+		}
+		if (!canFitBytes(joined.size(), list[i].size(), maxValueBytes)) {
+			return util::Result<TemplateValue, TemplateError>::err(makeSizeError(loc, "template value", maxValueBytes));
 		}
 		joined.append(list[i]);
 	}
@@ -1631,28 +1844,24 @@ util::Result<TemplateValue, TemplateError> evalJoinFilter(
 }
 
 util::Result<TemplateValue, TemplateError> evalListFilter(const std::string& name, const TemplateValue& input,
-    const std::string& inputStr, const std::vector<TemplateValue>& args, SourceLoc loc) {
-	if (name == "length") {
-		if (auto err = checkArgCount(args, 0, name, loc); err.has_value()) {
-			return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
-		}
-		const std::size_t len = input.isList() ? input.asList().size() : inputStr.size();
-		return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{static_cast<std::int64_t>(len)});
-	}
-
+    const std::vector<TemplateValue>& args, std::size_t maxValueBytes, SourceLoc loc) {
 	if (!input.isList()) {
 		return util::Result<TemplateValue, TemplateError>::err(
 		    makeError(loc, "filter '" + name + "' requires a list input"));
 	}
 
 	if (name == "join") {
-		return evalJoinFilter(input.asList(), args, loc);
+		return evalJoinFilter(input.asList(), args, maxValueBytes, loc);
 	}
 
 	if (auto err = checkArgCount(args, 0, name, loc); err.has_value()) {
 		return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
 	}
 
+	if (name == "length") {
+		return util::Result<TemplateValue, TemplateError>::ok(
+		    TemplateValue{static_cast<std::int64_t>(input.asList().size())});
+	}
 	if (name == "first") {
 		return util::Result<TemplateValue, TemplateError>::ok(
 		    input.asList().empty() ? TemplateValue::undefined() : TemplateValue{input.asList().front()});
@@ -1677,17 +1886,127 @@ util::Result<TemplateValue, TemplateError> evalListFilter(const std::string& nam
 	return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{std::move(deduped)});
 }
 
-util::Result<TemplateValue, TemplateError> evalRegexFilter(
-    const std::string& name, const std::string& inputStr, const std::vector<TemplateValue>& args, SourceLoc loc) {
+std::size_t utf8CodePointLength(std::string_view text, std::size_t pos) noexcept {
+	if (pos >= text.size()) {
+		return 0U;
+	}
+	std::size_t len = 1U;
+	while (pos + len < text.size() && (static_cast<unsigned char>(text[pos + len]) & 0xC0U) == 0x80U) {
+		++len;
+	}
+	return len;
+}
+
+std::optional<std::size_t> computeRewriteOutputSize(
+    std::string_view rewrite, std::span<const re2::StringPiece> submatches, std::size_t maxRemaining) noexcept {
+	std::size_t total = 0U;
+	for (std::size_t i = 0U; i < rewrite.size(); ++i) {
+		std::size_t pieceLen = 1U;
+		if (rewrite[i] == '\\' && i + 1U < rewrite.size()) {
+			++i;
+			if (rewrite[i] >= '0' && rewrite[i] <= '9') {
+				const auto group = static_cast<std::size_t>(rewrite[i] - '0');
+				pieceLen = (group < submatches.size()) ? submatches[group].size() : 0U;
+			}
+		}
+		if (!canFitBytes(total, pieceLen, maxRemaining)) {
+			return std::nullopt;
+		}
+		total += pieceLen;
+	}
+	return total;
+}
+
+util::Result<std::string, TemplateError> boundedGlobalRegexReplace(std::string_view inputStr, const re2::RE2& regex,
+    std::string_view repStr, std::size_t maxValueBytes, SourceLoc loc) {
+	std::string rewriteErr;
+	if (!regex.CheckRewriteString(repStr, &rewriteErr)) {
+		return util::Result<std::string, TemplateError>::err(
+		    makeError(loc, "invalid replacement string in 'regexReplace': " + rewriteErr));
+	}
+
+	const int maxSubmatch = re2::RE2::MaxSubmatch(repStr);
+	const std::size_t submatchCount = static_cast<std::size_t>(std::max(0, maxSubmatch)) + 1U;
+	std::vector<re2::StringPiece> submatches(submatchCount);
+
+	std::string out;
+	std::size_t searchPos = 0U;
+	std::size_t copyPos = 0U;
+	std::optional<std::size_t> lastNonEmptyEnd;
+
+	while (searchPos <= inputStr.size()) {
+		if (!regex.Match(inputStr, searchPos, inputStr.size(), re2::RE2::UNANCHORED, submatches.data(),
+		        static_cast<int>(submatches.size()))) {
+			break;
+		}
+
+		const std::size_t matchStart = (submatches[0].data() == nullptr)
+		    ? searchPos
+		    : static_cast<std::size_t>(submatches[0].data() - inputStr.data());
+		const std::size_t matchLen = submatches[0].size();
+		const std::size_t matchEnd = matchStart + matchLen;
+
+		if (matchLen == 0U && lastNonEmptyEnd.has_value() && matchStart == *lastNonEmptyEnd) {
+			if (searchPos == inputStr.size()) {
+				break;
+			}
+			searchPos += utf8CodePointLength(inputStr, searchPos);
+			continue;
+		}
+
+		const std::size_t prefixLen = matchStart - copyPos;
+		if (!canFitBytes(out.size(), prefixLen, maxValueBytes)) {
+			return util::Result<std::string, TemplateError>::err(makeSizeError(loc, "template value", maxValueBytes));
+		}
+		out.append(inputStr.substr(copyPos, prefixLen));
+
+		if (!computeRewriteOutputSize(repStr, submatches, maxValueBytes - out.size()).has_value()) {
+			return util::Result<std::string, TemplateError>::err(makeSizeError(loc, "template value", maxValueBytes));
+		}
+		if (!regex.Rewrite(&out, repStr, submatches.data(), static_cast<int>(submatches.size()))) {
+			return util::Result<std::string, TemplateError>::err(
+			    makeError(loc, "failed to apply replacement string in 'regexReplace'"));
+		}
+
+		copyPos = matchEnd;
+		if (matchLen > 0U) {
+			lastNonEmptyEnd = matchEnd;
+			searchPos = matchEnd;
+			continue;
+		}
+
+		lastNonEmptyEnd.reset();
+		if (matchEnd == inputStr.size()) {
+			break;
+		}
+		const std::size_t step = utf8CodePointLength(inputStr, matchEnd);
+		if (!canFitBytes(out.size(), step, maxValueBytes)) {
+			return util::Result<std::string, TemplateError>::err(makeSizeError(loc, "template value", maxValueBytes));
+		}
+		out.append(inputStr.substr(matchEnd, step));
+		searchPos = matchEnd + step;
+		copyPos = searchPos;
+	}
+
+	const std::size_t tailLen = inputStr.size() - copyPos;
+	if (!canFitBytes(out.size(), tailLen, maxValueBytes)) {
+		return util::Result<std::string, TemplateError>::err(makeSizeError(loc, "template value", maxValueBytes));
+	}
+	out.append(inputStr.substr(copyPos, tailLen));
+	return util::Result<std::string, TemplateError>::ok(std::move(out));
+}
+
+util::Result<TemplateValue, TemplateError> evalRegexFilter(const std::string& name, const std::string& inputStr,
+    const std::vector<TemplateValue>& args, std::size_t maxValueBytes, SourceLoc loc) {
 	if (name == "regexReplace") {
 		if (auto err = checkArgCount(args, 2, name, loc); err.has_value()) {
 			return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
 		}
-		auto patStr = requireStringArg(args, 0, name, loc);
+		auto patStr = requireStringArg(args, 0, name, maxValueBytes, loc);
 		if (!patStr) {
 			return util::Result<TemplateValue, TemplateError>::err(std::move(patStr).error());
 		}
-		auto repStr = requireStringArg(args, 1, name, loc);
+		auto repStr = requireStringArg(args, 1, name, maxValueBytes, loc);
 		if (!repStr) {
 			return util::Result<TemplateValue, TemplateError>::err(std::move(repStr).error());
 		}
@@ -1700,9 +2019,11 @@ util::Result<TemplateValue, TemplateError> evalRegexFilter(
 			    makeError(loc, "invalid regex in 'regexReplace': " + regex.error()));
 		}
 
-		std::string str = inputStr;
-		re2::RE2::GlobalReplace(&str, regex, repStr.value());
-		return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{std::move(str)});
+		auto replaced = boundedGlobalRegexReplace(inputStr, regex, repStr.value(), maxValueBytes, loc);
+		if (!replaced) {
+			return util::Result<TemplateValue, TemplateError>::err(std::move(replaced).error());
+		}
+		return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{std::move(replaced).value()});
 	}
 
 	// regexExtract
@@ -1710,7 +2031,7 @@ util::Result<TemplateValue, TemplateError> evalRegexFilter(
 		return util::Result<TemplateValue, TemplateError>::err(
 		    makeError(loc, "filter 'regexExtract' requires 1 or 2 arguments"));
 	}
-	auto patStr = requireStringArg(args, 0, name, loc);
+	auto patStr = requireStringArg(args, 0, name, maxValueBytes, loc);
 	if (!patStr) {
 		return util::Result<TemplateValue, TemplateError>::err(std::move(patStr).error());
 	}
@@ -1749,6 +2070,9 @@ util::Result<TemplateValue, TemplateError> evalRegexFilter(
 	if (matched.data() == nullptr) {
 		return util::Result<TemplateValue, TemplateError>::ok(TemplateValue::undefined());
 	}
+	if (matched.size() > maxValueBytes) {
+		return util::Result<TemplateValue, TemplateError>::err(makeSizeError(loc, "template value", maxValueBytes));
+	}
 	return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{std::string{matched.data(), matched.size()}});
 }
 
@@ -1772,10 +2096,28 @@ util::Result<TemplateValue, TemplateError> evalOrderingComparison(
 	return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{res});
 }
 
+std::size_t estimateValueBytes(const TemplateValue& val) {
+	if (val.isString()) {
+		return val.asString().size();
+	}
+	if (val.isList()) {
+		std::size_t total = 0U;
+		for (const std::string& item : val.asList()) {
+			total = saturatingAdd(total, saturatingAdd(sizeof(std::string), item.size()));
+		}
+		return total;
+	}
+	return 0U;
+}
+
 util::Result<TemplateValue, TemplateError> evalMembershipOp(
-    BinaryOp op, const TemplateValue& lhs, const TemplateValue& rhs) {
+    BinaryOp op, const TemplateValue& lhs, const TemplateValue& rhs, std::size_t maxValueBytes, SourceLoc loc) {
 	bool contained = false;
-	if (const auto needle = lhs.toString(); needle.has_value()) {
+	auto needleRes = boundedToString(lhs, maxValueBytes, loc);
+	if (!needleRes) {
+		return util::Result<TemplateValue, TemplateError>::err(std::move(needleRes).error());
+	}
+	if (const auto& needle = needleRes.value(); needle.has_value()) {
 		if (rhs.isList()) {
 			contained = std::ranges::find(rhs.asList(), *needle) != rhs.asList().end();
 		} else if (rhs.isString()) {
@@ -1786,8 +2128,12 @@ util::Result<TemplateValue, TemplateError> evalMembershipOp(
 }
 
 util::Result<TemplateValue, TemplateError> evalMatchesOp(
-    const TemplateValue& lhs, const TemplateValue& rhs, SourceLoc loc) {
-	const auto patternStr = rhs.toString();
+    const TemplateValue& lhs, const TemplateValue& rhs, std::size_t maxValueBytes, SourceLoc loc) {
+	auto patternRes = boundedToString(rhs, maxValueBytes, loc);
+	if (!patternRes) {
+		return util::Result<TemplateValue, TemplateError>::err(std::move(patternRes).error());
+	}
+	const auto& patternStr = patternRes.value();
 	if (!patternStr.has_value()) {
 		return util::Result<TemplateValue, TemplateError>::err(
 		    makeError(loc, "'matches' regex pattern cannot be undefined"));
@@ -1799,7 +2145,11 @@ util::Result<TemplateValue, TemplateError> evalMatchesOp(
 		return util::Result<TemplateValue, TemplateError>::err(
 		    makeError(loc, "invalid regex in 'matches': " + regex.error()));
 	}
-	const auto subject = lhs.toString();
+	auto subjectRes = boundedToString(lhs, maxValueBytes, loc);
+	if (!subjectRes) {
+		return util::Result<TemplateValue, TemplateError>::err(std::move(subjectRes).error());
+	}
+	const auto& subject = subjectRes.value();
 	if (!subject.has_value()) {
 		return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{false});
 	}
@@ -1808,7 +2158,7 @@ util::Result<TemplateValue, TemplateError> evalMatchesOp(
 
 class Evaluator {
   public:
-	explicit Evaluator(const TemplateContext& ctx) : context(&ctx) {}
+	Evaluator(const TemplateContext& ctx, const TemplateLimits& tplLimits) : context(&ctx), limits(&tplLimits) {}
 
 	util::Result<std::string, TemplateError> renderNodes(const std::vector<NodePtr>& nodes) {
 		std::string output;
@@ -1821,6 +2171,38 @@ class Evaluator {
 	}
 
   private:
+	std::optional<TemplateError> consumeEvalStep(SourceLoc loc) {
+		if (evalSteps >= limits->maxEvalSteps) {
+			return makeError(
+			    loc, "template evaluation exceeded maximum of " + std::to_string(limits->maxEvalSteps) + " steps");
+		}
+		++evalSteps;
+		return std::nullopt;
+	}
+
+	std::optional<TemplateError> appendOutput(std::string& output, std::string_view chunk, SourceLoc loc) const {
+		if (!canFitBytes(output.size(), chunk.size(), limits->maxOutputBytes)) {
+			return makeSizeError(loc, "template output", limits->maxOutputBytes);
+		}
+		output.append(chunk);
+		return std::nullopt;
+	}
+
+	std::optional<TemplateError> storeVariable(const std::string& name, TemplateValue val, SourceLoc loc) {
+		std::size_t oldBytes = 0U;
+		if (const auto it = variables.find(name); it != variables.end()) {
+			oldBytes = estimateValueBytes(it->second);
+		}
+		const std::size_t newBytes = estimateValueBytes(val);
+		const std::size_t baseBytes = (oldBytes <= totalVariableBytes) ? (totalVariableBytes - oldBytes) : 0U;
+		if (!canFitBytes(baseBytes, newBytes, limits->maxTotalVariableBytes)) {
+			return makeSizeError(loc, "template variables", limits->maxTotalVariableBytes);
+		}
+		variables.insert_or_assign(name, std::move(val));
+		totalVariableBytes = baseBytes + newBytes;
+		return std::nullopt;
+	}
+
 	std::optional<TemplateError> evalNodeList(const std::vector<NodePtr>& nodes, std::string& output) {
 		for (const NodePtr& child : nodes) {
 			if (auto err = evalNode(*child, output); err.has_value()) {
@@ -1830,16 +2212,24 @@ class Evaluator {
 		return std::nullopt;
 	}
 
-	std::optional<TemplateError> evalIfNode(const IfNode& ifNode, std::string& output) {
+	std::optional<TemplateError> evalIfNode(const IfNode& ifNode, SourceLoc loc, std::string& output) {
 		for (const IfBranch& branch : ifNode.branches) {
 			auto condVal = evalExpr(*branch.condition);
 			if (!condVal) {
 				return std::move(condVal).error();
 			}
 			if (condVal.value().isTruthy()) {
+				if (blockDepth >= limits->maxBlockDepth) {
+					return makeDepthError(loc, "template block nesting", limits->maxBlockDepth);
+				}
+				const DepthScope depthGuard{&blockDepth};
 				return evalNodeList(branch.body, output);
 			}
 		}
+		if (blockDepth >= limits->maxBlockDepth) {
+			return makeDepthError(loc, "template block nesting", limits->maxBlockDepth);
+		}
+		const DepthScope depthGuard{&blockDepth};
 		return evalNodeList(ifNode.elseBody, output);
 	}
 
@@ -1854,8 +2244,15 @@ class Evaluator {
 		if (!iterVal.value().isList()) {
 			return makeError(loc, "'for' loop requires a list iterable");
 		}
+		if (blockDepth >= limits->maxBlockDepth) {
+			return makeDepthError(loc, "template block nesting", limits->maxBlockDepth);
+		}
+		const DepthScope depthGuard{&blockDepth};
 
 		for (const std::string& item : iterVal.value().asList()) {
+			if (auto stepErr = consumeEvalStep(loc); stepErr.has_value()) {
+				return stepErr;
+			}
 			loopLocals.emplace_back(forNode.itemName, TemplateValue{item});
 			auto err = evalNodeList(forNode.body, output);
 			loopLocals.pop_back();
@@ -1867,32 +2264,36 @@ class Evaluator {
 	}
 
 	std::optional<TemplateError> evalNode(const Node& node, std::string& output) {
+		if (auto stepErr = consumeEvalStep(node.loc); stepErr.has_value()) {
+			return stepErr;
+		}
 		if (const auto* textNode = std::get_if<TextNode>(&node.kind); textNode != nullptr) {
-			output.append(textNode->text);
-			return std::nullopt;
+			return appendOutput(output, textNode->text, node.loc);
 		}
 		if (const auto* outNode = std::get_if<OutputNode>(&node.kind); outNode != nullptr) {
 			auto val = evalExpr(*outNode->expr);
 			if (!val) {
 				return std::move(val).error();
 			}
-			const auto str = val.value().toString();
-			if (!str.has_value()) {
+			auto strRes = boundedToString(val.value(), limits->maxValueBytes, node.loc);
+			if (!strRes) {
+				return std::move(strRes).error();
+			}
+			const auto& strOpt = strRes.value();
+			if (!strOpt.has_value()) {
 				return makeError(node.loc, "expression evaluated to undefined value");
 			}
-			output.append(*str);
-			return std::nullopt;
+			return appendOutput(output, *strOpt, node.loc);
 		}
 		if (const auto* ifNode = std::get_if<IfNode>(&node.kind); ifNode != nullptr) {
-			return evalIfNode(*ifNode, output);
+			return evalIfNode(*ifNode, node.loc, output);
 		}
 		if (const auto* setNode = std::get_if<SetNode>(&node.kind); setNode != nullptr) {
 			auto val = evalExpr(*setNode->value);
 			if (!val) {
 				return std::move(val).error();
 			}
-			variables.insert_or_assign(setNode->varName, std::move(val).value());
-			return std::nullopt;
+			return storeVariable(setNode->varName, std::move(val).value(), node.loc);
 		}
 		return evalForNode(std::get<ForNode>(node.kind), node.loc, output);
 	}
@@ -1956,39 +2357,63 @@ class Evaluator {
 
 		const std::string& name = filter.filterName;
 		if (name == "toInt" || name == "toString" || name == "min" || name == "max") {
-			return evalConversionOrOrderFilter(name, input, args, loc);
+			return evalConversionOrOrderFilter(name, input, args, limits->maxValueBytes, loc);
+		}
+		if (name == "join" || name == "first" || name == "last" || name == "sort" || name == "unique" ||
+		    (name == "length" && input.isList())) {
+			return evalListFilter(name, input, args, limits->maxValueBytes, loc);
 		}
 
-		const auto inputStrOpt = input.toString();
+		auto inputStrRes = boundedToString(input, limits->maxValueBytes, loc);
+		if (!inputStrRes) {
+			return util::Result<TemplateValue, TemplateError>::err(std::move(inputStrRes).error());
+		}
+		const auto& inputStrOpt = inputStrRes.value();
 		if (!inputStrOpt.has_value()) {
 			return util::Result<TemplateValue, TemplateError>::ok(TemplateValue::undefined());
 		}
 
+		if (name == "length") {
+			if (auto err = checkArgCount(args, 0, name, loc); err.has_value()) {
+				return util::Result<TemplateValue, TemplateError>::err(std::move(*err));
+			}
+			return util::Result<TemplateValue, TemplateError>::ok(
+			    TemplateValue{static_cast<std::int64_t>(inputStrOpt->size())});
+		}
+
 		if (name == "upper" || name == "lower" || name == "trim" || name == "title" || name == "replace" ||
 		    name == "prefix" || name == "suffix") {
-			return evalStringFilter(name, *inputStrOpt, args, loc);
+			return evalStringFilter(name, *inputStrOpt, args, limits->maxValueBytes, loc);
 		}
-		if (name == "join" || name == "first" || name == "last" || name == "length" || name == "sort" ||
-		    name == "unique") {
-			return evalListFilter(name, input, *inputStrOpt, args, loc);
-		}
-		return evalRegexFilter(name, *inputStrOpt, args, loc);
+		return evalRegexFilter(name, *inputStrOpt, args, limits->maxValueBytes, loc);
 	}
 
 	util::Result<TemplateValue, TemplateError> evalListLiteral(const ListExpr& listExpr) {
 		std::vector<std::string> items;
-		items.reserve(listExpr.elements.size());
+		const std::size_t maxReserve = (limits->maxValueBytes / sizeof(std::string)) + 1U;
+		items.reserve(std::min(listExpr.elements.size(), maxReserve));
+		std::size_t totalBytes = 0U;
 		for (const ExprPtr& elem : listExpr.elements) {
 			auto val = evalExpr(*elem);
 			if (!val) {
 				return val;
 			}
-			auto str = val.value().toString();
-			if (!str.has_value()) {
+			auto strRes = boundedToString(val.value(), limits->maxValueBytes, elem->loc);
+			if (!strRes) {
+				return util::Result<TemplateValue, TemplateError>::err(std::move(strRes).error());
+			}
+			auto& strOpt = strRes.value();
+			if (!strOpt.has_value()) {
 				return util::Result<TemplateValue, TemplateError>::err(
 				    makeError(elem->loc, "list element cannot be undefined"));
 			}
-			items.push_back(std::move(*str));
+			const std::size_t elemCost = saturatingAdd(sizeof(std::string), strOpt->size());
+			if (!canFitBytes(totalBytes, elemCost, limits->maxValueBytes)) {
+				return util::Result<TemplateValue, TemplateError>::err(
+				    makeSizeError(elem->loc, "template value", limits->maxValueBytes));
+			}
+			totalBytes += elemCost;
+			items.push_back(std::move(*strOpt));
 		}
 		return util::Result<TemplateValue, TemplateError>::ok(TemplateValue{std::move(items)});
 	}
@@ -2043,15 +2468,23 @@ class Evaluator {
 			return evalOrderingComparison(bin.op, lhs, rhs, loc);
 		}
 		if (bin.op == BinaryOp::In || bin.op == BinaryOp::NotIn) {
-			return evalMembershipOp(bin.op, lhs, rhs);
+			return evalMembershipOp(bin.op, lhs, rhs, limits->maxValueBytes, loc);
 		}
 		if (bin.op == BinaryOp::Matches) {
-			return evalMatchesOp(lhs, rhs, loc);
+			return evalMatchesOp(lhs, rhs, limits->maxValueBytes, loc);
 		}
 		return util::Result<TemplateValue, TemplateError>::err(makeError(loc, "unsupported binary operator"));
 	}
 
 	util::Result<TemplateValue, TemplateError> evalExpr(const Expr& expr) {
+		if (exprDepth >= limits->maxExprDepth) {
+			return util::Result<TemplateValue, TemplateError>::err(
+			    makeDepthError(expr.loc, "expression", limits->maxExprDepth));
+		}
+		const DepthScope depthGuard{&exprDepth};
+		if (auto stepErr = consumeEvalStep(expr.loc); stepErr.has_value()) {
+			return util::Result<TemplateValue, TemplateError>::err(std::move(*stepErr));
+		}
 		if (const auto* lit = std::get_if<LiteralExpr>(&expr.node); lit != nullptr) {
 			return util::Result<TemplateValue, TemplateError>::ok(lit->value);
 		}
@@ -2083,8 +2516,13 @@ class Evaluator {
 	}
 
 	const TemplateContext* context = nullptr;
+	const TemplateLimits* limits = nullptr;
 	std::map<std::string, TemplateValue, std::less<>> variables;
 	std::vector<std::pair<std::string, TemplateValue>> loopLocals;
+	std::size_t totalVariableBytes = 0U;
+	std::size_t evalSteps = 0U;
+	std::size_t blockDepth = 0U;
+	std::size_t exprDepth = 0U;
 };
 
 } // namespace
@@ -2097,7 +2535,7 @@ std::string TemplateError::format() const {
 
 Template::Template(std::shared_ptr<const CompiledProgram> compiledProgram) : program(std::move(compiledProgram)) {}
 
-util::Result<Template, TemplateError> Template::parse(std::string_view source) {
+util::Result<Template, TemplateError> Template::parse(std::string_view source, const TemplateLimits& limits) {
 	auto chunks = scanChunks(source);
 	if (!chunks) {
 		return util::Result<Template, TemplateError>::err(std::move(chunks).error());
@@ -2106,7 +2544,7 @@ util::Result<Template, TemplateError> Template::parse(std::string_view source) {
 	applyWhitespaceTrimming(chunks.value());
 
 	std::size_t index = 0;
-	auto parsed = parseBlock(chunks.value(), index, false, false);
+	auto parsed = parseBlock(chunks.value(), index, false, false, 0U, limits);
 	if (!parsed) {
 		return util::Result<Template, TemplateError>::err(std::move(parsed).error());
 	}
@@ -2116,8 +2554,9 @@ util::Result<Template, TemplateError> Template::parse(std::string_view source) {
 	return util::Result<Template, TemplateError>::ok(Template{std::move(compiled)});
 }
 
-util::Result<std::string, TemplateError> Template::render(const TemplateContext& context) const {
-	Evaluator evaluator{context};
+util::Result<std::string, TemplateError> Template::render(
+    const TemplateContext& context, const TemplateLimits& limits) const {
+	Evaluator evaluator{context, limits};
 	return evaluator.renderNodes(program->nodes);
 }
 
