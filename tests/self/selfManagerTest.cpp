@@ -28,11 +28,26 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+// clang-format off
+#include <windows.h>
+#include <sddl.h>
+// clang-format on
+#endif
+
 namespace {
 
+using rightstamp::self::currentHostPlatform;
 using rightstamp::self::executableFileName;
 using rightstamp::self::formatReleaseArchiveName;
 using rightstamp::self::HostPlatform;
@@ -55,6 +70,7 @@ using rightstamp::self::SelfSystemOps;
 using rightstamp::self::SelfUninstallOptions;
 using rightstamp::self::SelfUpdateOptions;
 using rightstamp::self::serializeInstallReceipt;
+using rightstamp::self::validateInstallReceipt;
 
 class TempTestDir {
   public:
@@ -156,9 +172,45 @@ InstallInspection makeStandaloneInspection() {
 
 	InstallInspection inspection;
 	inspection.method = InstallMethod::Standalone;
-	inspection.executablePath = receipt.binDir / std::string{executableFileName()};
+	inspection.platform = HostPlatform::Linux;
+	inspection.pathEnv.home = "/home/user";
+	inspection.executablePath = receipt.binDir / "rightstamp";
 	inspection.receipt = receipt;
 	return inspection;
+}
+
+std::filesystem::path makeVendorAppDir(const std::filesystem::path& root, HostPlatform platform) {
+	if (platform == HostPlatform::Linux) {
+		return root / "itergen-systems" / "rightstamp";
+	}
+	return root / "Itergen Systems" / "Rightstamp";
+}
+
+bool tryCreateFileSymlink(const std::filesystem::path& target, const std::filesystem::path& linkPath) {
+	std::error_code ec;
+	std::filesystem::create_symlink(target, linkPath, ec);
+	return !ec;
+}
+
+bool tryCreateDirSymlink(const std::filesystem::path& target, const std::filesystem::path& linkPath) {
+	std::error_code ec;
+	std::filesystem::create_directory_symlink(target, linkPath, ec);
+	return !ec;
+}
+
+void writeSimpleFile(const std::filesystem::path& path, std::string_view content) {
+	std::filesystem::create_directories(path.parent_path());
+	std::ofstream out(path, std::ios::binary | std::ios::trunc);
+	out << content;
+}
+
+bool argsContainSubstring(const std::vector<std::string>& args, std::string_view needle) {
+	for (const std::string& arg : args) {
+		if (arg.find(needle) != std::string::npos) {
+			return true;
+		}
+	}
+	return false;
 }
 
 } // namespace
@@ -224,7 +276,8 @@ TEST_CASE("Install receipt serialization and parsing round-trips cleanly", "[sel
 TEST_CASE("inspectInstallation detects receipts, canonical standalone paths, and package managers", "[self]") {
 	SECTION("reads install.toml receipt from vendor parent directory") {
 		const TempTestDir tmp("receipt");
-		const std::filesystem::path appDir = tmp.path() / "Rightstamp";
+		const HostPlatform platform = currentHostPlatform();
+		const std::filesystem::path appDir = makeVendorAppDir(tmp.path(), platform);
 		const std::filesystem::path binDir = appDir / "bin";
 		std::filesystem::create_directories(binDir);
 
@@ -234,14 +287,13 @@ TEST_CASE("inspectInstallation detects receipts, canonical standalone paths, and
 		receipt.appDir = appDir;
 		receipt.binDir = binDir;
 		receipt.receiptPath = appDir / "install.toml";
-		{
-			std::ofstream out(receipt.receiptPath, std::ios::binary);
-			out << serializeInstallReceipt(receipt);
-		}
+		writeSimpleFile(receipt.receiptPath, serializeInstallReceipt(receipt));
 
-		const auto inspected = inspectInstallation(binDir / "rightstamp", PathEnvironment{}, HostPlatform::Linux);
+		const auto inspected =
+		    inspectInstallation(binDir / std::string{executableFileName()}, PathEnvironment{}, platform);
 		REQUIRE(inspected.method == InstallMethod::Standalone);
 		REQUIRE_FALSE(inspected.inferredFromPath);
+		REQUIRE_FALSE(inspected.receiptError.has_value());
 		REQUIRE(inspected.receipt.has_value());
 		REQUIRE(inspected.receipt->scope == InstallScope::User);
 	}
@@ -493,5 +545,507 @@ TEST_CASE("runSelfUninstall enforces package-manager guard and confirmation rule
 		REQUIRE(runSelfUninstall(yesOpts, makeStandaloneInspection(), nonInteractiveOps, emptyIn, out2, err2) ==
 		    SelfExitCode::Ok);
 		REQUIRE(nonInteractiveOps.removeCalled);
+	}
+}
+
+TEST_CASE("validateInstallReceipt rejects tampered paths, traversal, and scope escalation", "[self][security]") {
+	PathEnvironment linuxEnv;
+	linuxEnv.home = "/home/alice";
+	const std::filesystem::path linuxApp = "/home/alice/.local/share/itergen-systems/rightstamp";
+	const std::filesystem::path linuxBin = linuxApp / "bin";
+	const std::filesystem::path linuxExe = linuxBin / "rightstamp";
+
+	auto makeValidLinuxUser = [&]() {
+		InstallReceipt r;
+		r.schemaVersion = 1;
+		r.scope = InstallScope::User;
+		r.modifyPath = false;
+		r.appDir = linuxApp;
+		r.binDir = linuxBin;
+		r.symlinkPath = "/home/alice/.local/bin/rightstamp";
+		r.receiptPath = linuxApp / "install.toml";
+		return r;
+	};
+
+	REQUIRE_FALSE(validateInstallReceipt(makeValidLinuxUser(), linuxExe, linuxEnv, HostPlatform::Linux).has_value());
+
+	SECTION("rejects unsupported schema_version") {
+		auto r = makeValidLinuxUser();
+		r.schemaVersion = 2;
+		REQUIRE(validateInstallReceipt(r, linuxExe, linuxEnv, HostPlatform::Linux).has_value());
+
+		const auto parsedBad = parseInstallReceipt(
+		    "schema_version = 2\ninstall_method = \"standalone\"\nscope = \"user\"\nbin_dir = \"/a/bin\"\n",
+		    "/a/install.toml");
+		REQUIRE_FALSE(parsedBad.hasValue());
+	}
+
+	SECTION("rejects arbitrary, root, traversal, relative, and mismatched app_dir") {
+		for (const char* badApp : {
+		         "/",
+		         "/etc",
+		         "/home/alice/itergen-systems/rightstamp",
+		         "/home/alice/.local/share/itergen-systems/rightstamp/..",
+		         "relative/itergen-systems/rightstamp",
+		         "/home/alice/.local/share/other/app",
+		     }) {
+			auto r = makeValidLinuxUser();
+			r.appDir = badApp;
+			REQUIRE(validateInstallReceipt(r, linuxExe, linuxEnv, HostPlatform::Linux).has_value());
+		}
+
+		PathEnvironment winEnv;
+		winEnv.localAppData = R"(C:\Users\Alice\AppData\Local)";
+		winEnv.programFiles = R"(C:\Program Files)";
+		const std::filesystem::path winExe =
+		    R"(C:\Users\Alice\AppData\Local\Programs\Itergen Systems\Rightstamp\bin\rightstamp.exe)";
+
+		for (const char* badWinPath : {
+		         R"(C:\Windows)",
+		         R"(\\server\share\Itergen Systems\Rightstamp)",
+		         R"(C:\Users\Alice\AppData\Local\Programs\Itergen Systems\Rightstamp:stream)",
+		         R"(C:\Users\Alice\AppData\Local\Programs\Itergen Systems\Rightstamp\..\Rightstamp)",
+		     }) {
+			InstallReceipt r;
+			r.scope = InstallScope::User;
+			r.appDir = badWinPath;
+			r.binDir = R"(C:\Users\Alice\AppData\Local\Programs\Itergen Systems\Rightstamp\bin)";
+			r.receiptPath = R"(C:\Users\Alice\AppData\Local\Programs\Itergen Systems\Rightstamp\install.toml)";
+			REQUIRE(validateInstallReceipt(r, winExe, winEnv, HostPlatform::Windows).has_value());
+		}
+	}
+
+	SECTION("rejects mismatched bin_dir and control characters") {
+		auto badBin = makeValidLinuxUser();
+		badBin.binDir = "/tmp/evil/bin";
+		REQUIRE(validateInstallReceipt(badBin, linuxExe, linuxEnv, HostPlatform::Linux).has_value());
+
+		auto controlChar = makeValidLinuxUser();
+		controlChar.appDir = "/home/alice/.local/share/itergen-systems/rightstamp\n";
+		REQUIRE(validateInstallReceipt(controlChar, linuxExe, linuxEnv, HostPlatform::Linux).has_value());
+	}
+
+	SECTION("rejects unauthorized symlink_path across platforms") {
+		for (const char* badLink : {
+		         "/etc/passwd",
+		         "/usr/local/bin/other",
+		         "/tmp/rightstamp",
+		         "/home/bob/.local/bin/rightstamp",
+		     }) {
+			auto r = makeValidLinuxUser();
+			r.symlinkPath = badLink;
+			REQUIRE(validateInstallReceipt(r, linuxExe, linuxEnv, HostPlatform::Linux).has_value());
+		}
+
+		InstallReceipt sysLinux;
+		sysLinux.scope = InstallScope::System;
+		sysLinux.appDir = "/opt/itergen-systems/rightstamp";
+		sysLinux.binDir = "/opt/itergen-systems/rightstamp/bin";
+		sysLinux.symlinkPath = "/usr/local/bin/rightstamp";
+		sysLinux.receiptPath = "/opt/itergen-systems/rightstamp/install.toml";
+		REQUIRE_FALSE(validateInstallReceipt(
+		    sysLinux, "/opt/itergen-systems/rightstamp/bin/rightstamp", linuxEnv, HostPlatform::Linux)
+		        .has_value());
+		sysLinux.symlinkPath = "/usr/bin/rightstamp";
+		REQUIRE(validateInstallReceipt(
+		    sysLinux, "/opt/itergen-systems/rightstamp/bin/rightstamp", linuxEnv, HostPlatform::Linux)
+		        .has_value());
+
+		PathEnvironment winEnv;
+		winEnv.programFiles = R"(C:\Program Files)";
+		InstallReceipt winWithLink;
+		winWithLink.scope = InstallScope::User;
+		winWithLink.appDir = R"(C:\Users\Alice\AppData\Local\Programs\Itergen Systems\Rightstamp)";
+		winWithLink.binDir = R"(C:\Users\Alice\AppData\Local\Programs\Itergen Systems\Rightstamp\bin)";
+		winWithLink.symlinkPath = R"(C:\Users\Alice\AppData\Local\bin\rightstamp.exe)";
+		winWithLink.receiptPath = R"(C:\Users\Alice\AppData\Local\Programs\Itergen Systems\Rightstamp\install.toml)";
+		REQUIRE(validateInstallReceipt(winWithLink,
+		    R"(C:\Users\Alice\AppData\Local\Programs\Itergen Systems\Rightstamp\bin\rightstamp.exe)", winEnv,
+		    HostPlatform::Windows)
+		        .has_value());
+	}
+
+	SECTION("rejects forged system scope in a user directory") {
+		auto forged = makeValidLinuxUser();
+		forged.scope = InstallScope::System;
+		REQUIRE(validateInstallReceipt(forged, linuxExe, linuxEnv, HostPlatform::Linux).has_value());
+
+		PathEnvironment macEnv;
+		macEnv.home = "/Users/alice";
+		InstallReceipt macForged;
+		macForged.scope = InstallScope::System;
+		macForged.appDir = "/Users/alice/Library/Application Support/Itergen Systems/Rightstamp";
+		macForged.binDir = macForged.appDir / "bin";
+		macForged.receiptPath = macForged.appDir / "install.toml";
+		REQUIRE(validateInstallReceipt(macForged, macForged.binDir / "rightstamp", macEnv, HostPlatform::MacOS)
+		        .has_value());
+	}
+
+	SECTION("enforces strict custom receipt rules and never fabricates app_dir") {
+		const auto parsedCustom = parseInstallReceipt(
+		    "schema_version = 1\ninstall_method = \"standalone\"\nscope = \"system\"\nbin_dir = \"/opt/custom\"\n",
+		    "/opt/custom/.rightstamp-install.toml");
+		REQUIRE(parsedCustom.hasValue());
+		REQUIRE(parsedCustom.value().appDir.empty());
+		REQUIRE(validateInstallReceipt(parsedCustom.value(), "/opt/custom/rightstamp", linuxEnv, HostPlatform::Linux)
+		        .has_value());
+
+		InstallReceipt validCustom;
+		validCustom.scope = InstallScope::Custom;
+		validCustom.modifyPath = false;
+		validCustom.binDir = "/opt/custom";
+		validCustom.receiptPath = "/opt/custom/.rightstamp-install.toml";
+		REQUIRE_FALSE(
+		    validateInstallReceipt(validCustom, "/opt/custom/rightstamp", linuxEnv, HostPlatform::Linux).has_value());
+
+		auto withAppDir = validCustom;
+		withAppDir.appDir = "/opt/custom";
+		REQUIRE(
+		    validateInstallReceipt(withAppDir, "/opt/custom/rightstamp", linuxEnv, HostPlatform::Linux).has_value());
+
+		auto withSymlink = validCustom;
+		withSymlink.symlinkPath = "/home/alice/.local/bin/rightstamp";
+		REQUIRE(
+		    validateInstallReceipt(withSymlink, "/opt/custom/rightstamp", linuxEnv, HostPlatform::Linux).has_value());
+
+		auto withModifyPath = validCustom;
+		withModifyPath.modifyPath = true;
+		REQUIRE(validateInstallReceipt(withModifyPath, "/opt/custom/rightstamp", linuxEnv, HostPlatform::Linux)
+		        .has_value());
+	}
+}
+
+TEST_CASE("inspectInstallation and runners fail closed on tampered or symlinked receipts", "[self][security]") {
+	SECTION("tampered install.toml on disk blocks both update and uninstall without falling through") {
+		const TempTestDir tmp("tampered");
+		const HostPlatform platform = currentHostPlatform();
+		const std::filesystem::path appDir = makeVendorAppDir(tmp.path(), platform);
+		const std::filesystem::path binDir = appDir / "bin";
+		const std::filesystem::path exePath = binDir / std::string{executableFileName()};
+		writeSimpleFile(exePath, "binary");
+
+		InstallReceipt tampered;
+		tampered.scope = InstallScope::User;
+		tampered.appDir = tmp.path(); // points above the vendor app directory
+		tampered.binDir = binDir;
+		tampered.receiptPath = appDir / "install.toml";
+		writeSimpleFile(tampered.receiptPath, serializeInstallReceipt(tampered));
+
+		const auto inspected = inspectInstallation(exePath, PathEnvironment{}, platform);
+		REQUIRE(inspected.receiptError.has_value());
+		REQUIRE_FALSE(inspected.receipt.has_value());
+
+		MockSystemOps ops;
+		std::istringstream in;
+		std::ostringstream out;
+		std::ostringstream err;
+		SelfUninstallOptions rmOpts;
+		rmOpts.assumeYes = true;
+		REQUIRE(runSelfUninstall(rmOpts, inspected, ops, in, out, err) == SelfExitCode::Error);
+		REQUIRE_FALSE(ops.removeCalled);
+		REQUIRE(err.str().find("invalid install receipt") != std::string::npos);
+
+		std::ostringstream out2;
+		std::ostringstream err2;
+		REQUIRE(runSelfUpdate(SelfUpdateOptions{}, inspected, "0.1.0", ops, out2, err2) == SelfExitCode::Error);
+		REQUIRE_FALSE(ops.replaceCalled);
+		REQUIRE(ops.downloadedUrls.empty());
+	}
+
+	SECTION("direct runner calls reject a tampered InstallInspection") {
+		InstallInspection bad = makeStandaloneInspection();
+		bad.receipt->appDir = "/";
+
+		MockSystemOps ops;
+		std::istringstream in;
+		std::ostringstream out;
+		std::ostringstream err;
+		SelfUninstallOptions rmOpts;
+		rmOpts.assumeYes = true;
+		REQUIRE(runSelfUninstall(rmOpts, bad, ops, in, out, err) == SelfExitCode::Error);
+		REQUIRE_FALSE(ops.removeCalled);
+
+		std::ostringstream out2;
+		std::ostringstream err2;
+		REQUIRE(runSelfUpdate(SelfUpdateOptions{}, bad, "0.1.0", ops, out2, err2) == SelfExitCode::Error);
+		REQUIRE_FALSE(ops.replaceCalled);
+	}
+
+	SECTION("symlinked install.toml is rejected with receiptError") {
+		const TempTestDir tmp("symlink-receipt");
+		const HostPlatform platform = currentHostPlatform();
+		const std::filesystem::path appDir = makeVendorAppDir(tmp.path(), platform);
+		const std::filesystem::path binDir = appDir / "bin";
+		const std::filesystem::path exePath = binDir / std::string{executableFileName()};
+		writeSimpleFile(exePath, "binary");
+
+		const std::filesystem::path targetReceipt = tmp.path() / "real.toml";
+		InstallReceipt receipt;
+		receipt.scope = InstallScope::User;
+		receipt.appDir = appDir;
+		receipt.binDir = binDir;
+		receipt.receiptPath = appDir / "install.toml";
+		writeSimpleFile(targetReceipt, serializeInstallReceipt(receipt));
+
+		if (tryCreateFileSymlink(targetReceipt, receipt.receiptPath)) {
+			const auto inspected = inspectInstallation(exePath, PathEnvironment{}, platform);
+			REQUIRE(inspected.receiptError.has_value());
+			REQUIRE_FALSE(inspected.receipt.has_value());
+		}
+	}
+}
+
+TEST_CASE("removeStandaloneFilesDirect performs targeted non-recursive removal", "[self][security]") {
+	SECTION("clean vendor install removes only known files and empty parent directories") {
+		const TempTestDir tmp("rm-clean");
+		const HostPlatform platform = currentHostPlatform();
+		const std::filesystem::path appDir = makeVendorAppDir(tmp.path(), platform);
+		const std::filesystem::path vendorDir = appDir.parent_path();
+		const std::filesystem::path binDir = appDir / "bin";
+		const std::filesystem::path exePath = binDir / std::string{executableFileName()};
+		const std::filesystem::path receiptPath = appDir / "install.toml";
+
+		writeSimpleFile(exePath, "binary");
+		writeSimpleFile(receiptPath, "schema_version = 1\n");
+
+		InstallReceipt receipt;
+		receipt.scope = InstallScope::User;
+		receipt.appDir = appDir;
+		receipt.binDir = binDir;
+		receipt.receiptPath = receiptPath;
+
+		const auto res = rightstamp::self::detail::removeStandaloneFilesDirect(receipt, exePath);
+		REQUIRE(res.hasValue());
+		REQUIRE_FALSE(std::filesystem::exists(exePath));
+		REQUIRE_FALSE(std::filesystem::exists(receiptPath));
+		REQUIRE_FALSE(std::filesystem::exists(binDir));
+		REQUIRE_FALSE(std::filesystem::exists(appDir));
+		REQUIRE_FALSE(std::filesystem::exists(vendorDir));
+	}
+
+	SECTION("vendor install preserves unrelated files inside appDir") {
+		const TempTestDir tmp("rm-preserve");
+		const HostPlatform platform = currentHostPlatform();
+		const std::filesystem::path appDir = makeVendorAppDir(tmp.path(), platform);
+		const std::filesystem::path binDir = appDir / "bin";
+		const std::filesystem::path exePath = binDir / std::string{executableFileName()};
+		const std::filesystem::path receiptPath = appDir / "install.toml";
+		const std::filesystem::path foreignFile = appDir / "user-notes.txt";
+
+		writeSimpleFile(exePath, "binary");
+		writeSimpleFile(receiptPath, "schema_version = 1\n");
+		writeSimpleFile(foreignFile, "keep me");
+
+		InstallReceipt receipt;
+		receipt.scope = InstallScope::User;
+		receipt.appDir = appDir;
+		receipt.binDir = binDir;
+		receipt.receiptPath = receiptPath;
+
+		const auto res = rightstamp::self::detail::removeStandaloneFilesDirect(receipt, exePath);
+		REQUIRE(res.hasValue());
+		REQUIRE_FALSE(std::filesystem::exists(exePath));
+		REQUIRE_FALSE(std::filesystem::exists(receiptPath));
+		REQUIRE_FALSE(std::filesystem::exists(binDir));
+		REQUIRE(std::filesystem::exists(appDir));
+		REQUIRE(std::filesystem::exists(foreignFile));
+	}
+
+	SECTION("custom install removes binary and receipt while preserving sibling files") {
+		const TempTestDir tmp("rm-custom");
+		const std::filesystem::path binDir = tmp.path() / "custom";
+		const std::filesystem::path exePath = binDir / std::string{executableFileName()};
+		const std::filesystem::path receiptPath = binDir / ".rightstamp-install.toml";
+		const std::filesystem::path sibling = binDir / "other-tool";
+
+		writeSimpleFile(exePath, "binary");
+		writeSimpleFile(receiptPath, "schema_version = 1\n");
+		writeSimpleFile(sibling, "keep me");
+
+		InstallReceipt receipt;
+		receipt.scope = InstallScope::Custom;
+		receipt.binDir = binDir;
+		receipt.receiptPath = receiptPath;
+
+		const auto res = rightstamp::self::detail::removeStandaloneFilesDirect(receipt, exePath);
+		REQUIRE(res.hasValue());
+		REQUIRE_FALSE(std::filesystem::exists(exePath));
+		REQUIRE_FALSE(std::filesystem::exists(receiptPath));
+		REQUIRE(std::filesystem::exists(sibling));
+		REQUIRE(std::filesystem::exists(binDir));
+	}
+
+	SECTION("refuses symlinked appDir and only removes matching symlinks on Unix") {
+		const TempTestDir tmp("rm-symlink");
+		const std::filesystem::path realDir = tmp.path() / "real";
+		const std::filesystem::path linkDir = tmp.path() / "link-app";
+		writeSimpleFile(realDir / "important.txt", "do not delete");
+
+		if (tryCreateDirSymlink(realDir, linkDir)) {
+			InstallReceipt receipt;
+			receipt.scope = InstallScope::User;
+			receipt.appDir = linkDir;
+			receipt.binDir = linkDir / "bin";
+			receipt.receiptPath = linkDir / "install.toml";
+			const auto res =
+			    rightstamp::self::detail::removeStandaloneFilesDirect(receipt, linkDir / "bin" / "rightstamp");
+			REQUIRE_FALSE(res.hasValue());
+			REQUIRE(std::filesystem::exists(realDir / "important.txt"));
+		}
+
+#ifndef _WIN32
+		const std::filesystem::path appDir = makeVendorAppDir(tmp.path(), HostPlatform::Linux);
+		const std::filesystem::path binDir = appDir / "bin";
+		const std::filesystem::path exePath = binDir / "rightstamp";
+		const std::filesystem::path matchingLink = tmp.path() / "matching-link";
+		const std::filesystem::path foreignLink = tmp.path() / "foreign-link";
+		const std::filesystem::path foreignTarget = tmp.path() / "foreign-target";
+		writeSimpleFile(exePath, "binary");
+		writeSimpleFile(foreignTarget, "keep");
+
+		if (tryCreateFileSymlink(exePath, matchingLink) && tryCreateFileSymlink(foreignTarget, foreignLink)) {
+			InstallReceipt r;
+			r.scope = InstallScope::User;
+			r.appDir = appDir;
+			r.binDir = binDir;
+			r.receiptPath = appDir / "install.toml";
+			r.symlinkPath = matchingLink;
+			REQUIRE(rightstamp::self::detail::removeStandaloneFilesDirect(r, exePath).hasValue());
+			REQUIRE_FALSE(std::filesystem::exists(matchingLink));
+
+			writeSimpleFile(exePath, "binary");
+			r.symlinkPath = foreignLink;
+			REQUIRE(rightstamp::self::detail::removeStandaloneFilesDirect(r, exePath).hasValue());
+			REQUIRE(std::filesystem::is_symlink(foreignLink));
+			REQUIRE(std::filesystem::exists(foreignTarget));
+		}
+#endif
+	}
+}
+
+TEST_CASE("elevation helpers, PATH updater, staging dirs, and sudo commands stay hardened", "[self][security]") {
+	using rightstamp::cli::Verbosity;
+	namespace detail = rightstamp::self::detail;
+
+	SECTION("Windows elevation args never use PowerShell, ExecutionPolicy Bypass, or temp scripts") {
+		const auto updArgs =
+		    detail::buildWindowsElevatedUpdateArgs("0.2.0", 4242U, "abcdef0123456789", Verbosity::Quiet);
+		REQUIRE_FALSE(argsContainSubstring(updArgs, "powershell"));
+		REQUIRE_FALSE(argsContainSubstring(updArgs, "ExecutionPolicy"));
+		REQUIRE_FALSE(argsContainSubstring(updArgs, "Bypass"));
+		REQUIRE_FALSE(argsContainSubstring(updArgs, ".ps1"));
+		REQUIRE_FALSE(argsContainSubstring(updArgs, "%TEMP%"));
+		REQUIRE(argsContainSubstring(updArgs, "--internal-elevated-worker"));
+		REQUIRE(argsContainSubstring(updArgs, "--internal-parent-pid=4242"));
+		REQUIRE(argsContainSubstring(updArgs, "--internal-status-pipe=abcdef0123456789"));
+		REQUIRE(argsContainSubstring(updArgs, "0.2.0"));
+
+		const auto rmArgs = detail::buildWindowsElevatedUninstallArgs(999U, "tok_1-2", Verbosity::Verbose);
+		REQUIRE_FALSE(argsContainSubstring(rmArgs, "ExecutionPolicy"));
+		REQUIRE_FALSE(argsContainSubstring(rmArgs, ".ps1"));
+		REQUIRE(argsContainSubstring(rmArgs, "--yes"));
+		REQUIRE(argsContainSubstring(rmArgs, "--internal-elevated-worker"));
+
+		const auto helperArgs = detail::buildWindowsUninstallHelperArgs(
+		    R"(C:\Program Files\Itergen Systems\Rightstamp\bin\rightstamp.exe)", 100U, 200U);
+		REQUIRE_FALSE(argsContainSubstring(helperArgs, "powershell"));
+		REQUIRE_FALSE(argsContainSubstring(helperArgs, ".ps1"));
+		REQUIRE(argsContainSubstring(helperArgs, "--internal-uninstall-helper"));
+		REQUIRE(argsContainSubstring(helperArgs, "--internal-parent-pid=100"));
+		REQUIRE(argsContainSubstring(helperArgs, "--internal-stage1-pid=200"));
+	}
+
+	SECTION("status pipe token validator rejects unsafe tokens") {
+		REQUIRE(detail::isValidStatusPipeToken("0123456789abcdef_AZ-09"));
+		REQUIRE_FALSE(detail::isValidStatusPipeToken(""));
+		REQUIRE_FALSE(detail::isValidStatusPipeToken("../pipe"));
+		REQUIRE_FALSE(detail::isValidStatusPipeToken(R"(foo\bar)"));
+		REQUIRE_FALSE(detail::isValidStatusPipeToken("has space"));
+		REQUIRE_FALSE(detail::isValidStatusPipeToken(std::string(65U, 'a')));
+	}
+
+	SECTION("removeWindowsPathEntry matches case-insensitively and preserves other entries") {
+		const auto updated = detail::removeWindowsPathEntry(
+		    R"(C:\Windows\System32;c:\program files\itergen systems\rightstamp\bin\;C:\Tools)",
+		    R"(C:\Program Files\Itergen Systems\Rightstamp\bin)");
+		REQUIRE(updated.has_value());
+		REQUIRE(*updated == R"(C:\Windows\System32;C:\Tools)");
+
+		const auto unchanged = detail::removeWindowsPathEntry(
+		    R"(C:\Windows\System32;C:\Tools)", R"(C:\Program Files\Itergen Systems\Rightstamp\bin)");
+		REQUIRE_FALSE(unchanged.has_value());
+	}
+
+#ifdef _WIN32
+	SECTION("Windows Admin-only SDDL defines a protected DACL for SYSTEM and Administrators only") {
+		const std::string_view sddl = detail::windowsAdminOnlyDirSddl();
+		const std::wstring sddlWide(sddl.begin(), sddl.end());
+		PSECURITY_DESCRIPTOR sd = nullptr;
+		REQUIRE(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddlWide.c_str(), SDDL_REVISION_1, &sd, nullptr) !=
+		    FALSE);
+		REQUIRE(sd != nullptr);
+
+		SECURITY_DESCRIPTOR_CONTROL control = 0U;
+		DWORD revision = 0U;
+		REQUIRE(GetSecurityDescriptorControl(sd, &control, &revision) != FALSE);
+		REQUIRE((control & SE_DACL_PROTECTED) != 0U);
+
+		BOOL daclPresent = FALSE;
+		BOOL daclDefaulted = FALSE;
+		PACL dacl = nullptr;
+		REQUIRE(GetSecurityDescriptorDacl(sd, &daclPresent, &dacl, &daclDefaulted) != FALSE);
+		REQUIRE(daclPresent != FALSE);
+		REQUIRE(dacl != nullptr);
+
+		ACL_SIZE_INFORMATION aclInfo{};
+		REQUIRE(GetAclInformation(dacl, &aclInfo, sizeof(aclInfo), AclSizeInformation) != FALSE);
+		REQUIRE(aclInfo.AceCount == 2U);
+
+		for (DWORD i = 0U; i < aclInfo.AceCount; ++i) {
+			LPVOID rawAce = nullptr;
+			REQUIRE(GetAce(dacl, i, &rawAce) != FALSE);
+			auto* allowed = static_cast<ACCESS_ALLOWED_ACE*>(rawAce);
+			REQUIRE(allowed->Header.AceType == ACCESS_ALLOWED_ACE_TYPE);
+			PSID sid = &allowed->SidStart;
+			const bool isAllowedSid = IsWellKnownSid(sid, WinLocalSystemSid) != FALSE ||
+			    IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != FALSE;
+			REQUIRE(isAllowedSid);
+		}
+		LocalFree(sd);
+	}
+#endif
+
+	SECTION("createPrivateTempDirectory creates a unique directory") {
+		const auto dirRes = detail::createPrivateTempDirectory("rightstamp-unit-");
+		REQUIRE(dirRes.hasValue());
+		REQUIRE(std::filesystem::is_directory(dirRes.value()));
+		std::error_code ec;
+		std::filesystem::remove(dirRes.value(), ec);
+	}
+
+	SECTION("Unix sudo commands re-verify SHA-256, avoid /tmp receipts, and avoid rm -rf") {
+		InstallReceipt sys;
+		sys.scope = InstallScope::System;
+		sys.appDir = "/opt/itergen-systems/rightstamp";
+		sys.binDir = "/opt/itergen-systems/rightstamp/bin";
+		sys.symlinkPath = "/usr/local/bin/rightstamp";
+		sys.receiptPath = "/opt/itergen-systems/rightstamp/install.toml";
+
+		const std::string fakeSha(64U, 'a');
+		const auto updArgs = detail::buildUnixSudoUpdateArgs(
+		    "/tmp/staged/rightstamp", sys.binDir / "rightstamp", sys, serializeInstallReceipt(sys), fakeSha, false);
+		REQUIRE(updArgs.size() >= 10U);
+		REQUIRE(updArgs[3].find("umask 077") != std::string::npos);
+		REQUIRE(updArgs[3].find("sha256sum") != std::string::npos);
+		REQUIRE(updArgs[3].find("shasum -a 256") != std::string::npos);
+		REQUIRE(updArgs[3].find("expected_sha") != std::string::npos);
+		REQUIRE(updArgs[3].find("refusing to overwrite non-symlink") != std::string::npos);
+		REQUIRE(updArgs[3].find("rtmp=") != std::string::npos);
+
+		const auto rmArgs = detail::buildUnixSudoUninstallArgs(sys, sys.binDir / "rightstamp");
+		REQUIRE(rmArgs.size() >= 8U);
+		REQUIRE(rmArgs[3].find("rm -rf") == std::string::npos);
+		REQUIRE(rmArgs[3].find("readlink") != std::string::npos);
+		REQUIRE(rmArgs[3].find("rmdir") != std::string::npos);
 	}
 }

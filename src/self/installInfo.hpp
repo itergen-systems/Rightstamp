@@ -69,13 +69,6 @@ struct PathEnvironment {
 	bool hasAptSourceList = false;
 };
 
-struct InstallInspection {
-	InstallMethod method = InstallMethod::Unknown;
-	std::filesystem::path executablePath;
-	std::optional<InstallReceipt> receipt;
-	bool inferredFromPath = false;
-};
-
 [[nodiscard]] constexpr HostPlatform currentHostPlatform() noexcept {
 #ifdef _WIN32
 	return HostPlatform::Windows;
@@ -85,6 +78,16 @@ struct InstallInspection {
 	return HostPlatform::Linux;
 #endif
 }
+
+struct InstallInspection {
+	InstallMethod method = InstallMethod::Unknown;
+	HostPlatform platform = currentHostPlatform();
+	std::filesystem::path executablePath;
+	std::optional<InstallReceipt> receipt;
+	PathEnvironment pathEnv;
+	std::optional<std::string> receiptError;
+	bool inferredFromPath = false;
+};
 
 /// Resolves the canonical path to the currently running Rightstamp executable.
 [[nodiscard]] util::Result<std::filesystem::path, std::string> currentExecutablePath();
@@ -96,8 +99,21 @@ struct InstallInspection {
 [[nodiscard]] util::Result<InstallReceipt, std::string> parseInstallReceipt(
     std::string_view tomlContent, const std::filesystem::path& receiptPath);
 
+/// Validates an install receipt against the running executable path and host environment.
+/// Returns std::nullopt when valid, or an error description when invalid.
+[[nodiscard]] std::optional<std::string> validateInstallReceipt(const InstallReceipt& receipt,
+    const std::filesystem::path& executablePath, const PathEnvironment& env,
+    HostPlatform platform = currentHostPlatform());
+
 /// Serializes an InstallReceipt into TOML format.
 [[nodiscard]] std::string serializeInstallReceipt(const InstallReceipt& receipt);
+
+namespace detail {
+
+/// Returns true if `path` exists and is a symbolic link (or a name-surrogate reparse point on Windows).
+[[nodiscard]] bool isSymlinkOrReparsePoint(const std::filesystem::path& path) noexcept;
+
+} // namespace detail
 
 /// Inspects how the given Rightstamp executable was installed.
 [[nodiscard]] InstallInspection inspectInstallation(const std::filesystem::path& executablePath,

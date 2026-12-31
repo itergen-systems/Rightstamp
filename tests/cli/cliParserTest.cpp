@@ -202,4 +202,70 @@ TEST_CASE("parseCliArgs parses self update and self uninstall commands", "[cli]"
 		const std::array<std::string_view, 2> yesOnFix{"fix", "--yes"};
 		REQUIRE_FALSE(parseCliArgs(yesOnFix).hasValue());
 	}
+
+	SECTION("hidden internal worker and helper flags validate strictly and stay out of usage text") {
+		REQUIRE(usageText().find("--internal-") == std::string::npos);
+		REQUIRE(selfUsageText().find("--internal-") == std::string::npos);
+
+		const std::array<std::string_view, 6> validUpdateWorker{"self", "update", "0.2.0", "--internal-elevated-worker",
+		    "--internal-parent-pid=42", "--internal-status-pipe=abcDEF_09-z"};
+		const auto updRes = parseCliArgs(validUpdateWorker);
+		REQUIRE(updRes.hasValue());
+		REQUIRE(updRes.value().internalElevatedWorker);
+		REQUIRE(updRes.value().internalParentPid == 42U);
+		REQUIRE(updRes.value().internalStatusPipe == "abcDEF_09-z");
+
+		const std::array<std::string_view, 6> validUninstallWorker{"self", "uninstall", "--yes",
+		    "--internal-elevated-worker", "--internal-parent-pid=7", "--internal-status-pipe=deadbeef"};
+		REQUIRE(parseCliArgs(validUninstallWorker).hasValue());
+
+		const std::array<std::string_view, 7> validHelper{"self", "uninstall", "--yes", "--internal-uninstall-helper",
+		    R"(--internal-target-exe=C:\Program Files\Itergen Systems\Rightstamp\bin\rightstamp.exe)",
+		    "--internal-parent-pid=10", "--internal-stage1-pid=20"};
+		const auto helperRes = parseCliArgs(validHelper);
+		REQUIRE(helperRes.hasValue());
+		REQUIRE(helperRes.value().internalUninstallHelper);
+		REQUIRE(helperRes.value().internalParentPid == 10U);
+		REQUIRE(helperRes.value().internalStage1Pid == 20U);
+
+		const std::array<std::string_view, 2> onCheck{"check", "--internal-elevated-worker"};
+		REQUIRE_FALSE(parseCliArgs(onCheck).hasValue());
+
+		const std::array<std::string_view, 4> withCheck{"self", "update", "--check", "--internal-elevated-worker"};
+		REQUIRE_FALSE(parseCliArgs(withCheck).hasValue());
+
+		const std::array<std::string_view, 3> workerNoVersion{"self", "update", "--internal-elevated-worker"};
+		REQUIRE_FALSE(parseCliArgs(workerNoVersion).hasValue());
+
+		const std::array<std::string_view, 3> workerNoYes{"self", "uninstall", "--internal-elevated-worker"};
+		REQUIRE_FALSE(parseCliArgs(workerNoYes).hasValue());
+
+		const std::array<std::string_view, 5> badPipe{
+		    "self", "update", "0.2.0", "--internal-elevated-worker", "--internal-status-pipe=../bad"};
+		REQUIRE_FALSE(parseCliArgs(badPipe).hasValue());
+
+		const std::array<std::string_view, 5> zeroPid{
+		    "self", "update", "0.2.0", "--internal-elevated-worker", "--internal-parent-pid=0"};
+		REQUIRE_FALSE(parseCliArgs(zeroPid).hasValue());
+
+		const std::array<std::string_view, 5> overflowPid{
+		    "self", "update", "0.2.0", "--internal-elevated-worker", "--internal-parent-pid=9999999999999"};
+		REQUIRE_FALSE(parseCliArgs(overflowPid).hasValue());
+
+		const std::array<std::string_view, 5> alphaPid{
+		    "self", "update", "0.2.0", "--internal-elevated-worker", "--internal-parent-pid=12a"};
+		REQUIRE_FALSE(parseCliArgs(alphaPid).hasValue());
+
+		const std::array<std::string_view, 4> helperNoTarget{
+		    "self", "uninstall", "--yes", "--internal-uninstall-helper"};
+		REQUIRE_FALSE(parseCliArgs(helperNoTarget).hasValue());
+
+		const std::array<std::string_view, 5> bothModes{
+		    "self", "uninstall", "--yes", "--internal-elevated-worker", "--internal-uninstall-helper"};
+		REQUIRE_FALSE(parseCliArgs(bothModes).hasValue());
+
+		const std::array<std::string_view, 6> helperWithPipe{"self", "uninstall", "--yes",
+		    "--internal-uninstall-helper", "--internal-target-exe=/tmp/rightstamp", "--internal-status-pipe=abc"};
+		REQUIRE_FALSE(parseCliArgs(helperWithPipe).hasValue());
+	}
 }
