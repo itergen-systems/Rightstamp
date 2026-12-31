@@ -18,6 +18,7 @@
 #include "self/selfManager.hpp"
 
 #include "self/installInfo.hpp"
+#include "util/processRunner.hpp"
 #include "util/semver.hpp"
 #include "util/sha256.hpp"
 
@@ -1047,5 +1048,139 @@ TEST_CASE("elevation helpers, PATH updater, staging dirs, and sudo commands stay
 		REQUIRE(rmArgs[3].find("rm -rf") == std::string::npos);
 		REQUIRE(rmArgs[3].find("readlink") != std::string::npos);
 		REQUIRE(rmArgs[3].find("rmdir") != std::string::npos);
+	}
+}
+
+TEST_CASE("bearer auth helpers keep tokens out of curl arguments and reject injection", "[self][security]") {
+	namespace detail = rightstamp::self::detail;
+
+	SECTION("accepts valid RFC 6750 b64token characters") {
+		for (const std::string_view token : {
+		         "ghp_abc123XYZ_09",
+		         "github_pat_11AAA_BBB",
+		         "eyJ.eyJ.sig-1_2",
+		         "AbCd+/=~09-_",
+		     }) {
+			REQUIRE(detail::isValidBearerToken(token));
+			const auto cfg = detail::buildCurlBearerAuthConfig(token);
+			REQUIRE(cfg.has_value());
+			REQUIRE(*cfg == "header = \"Authorization: Bearer " + std::string{token} + "\"\n");
+		}
+	}
+
+	SECTION("rejects empty tokens and control, quote, backslash, or whitespace characters") {
+		const std::string embeddedNull{"ghp_a\0b", 7U};
+		for (const std::string_view badToken : {
+		         std::string_view{""},
+		         std::string_view{"ghp_ok\nurl = https://evil.example"},
+		         std::string_view{"ghp_ok\rX-Evil: 1"},
+		         std::string_view{"ghp_\"quote"},
+		         std::string_view{"ghp_\\slash"},
+		         std::string_view{"ghp_a b"},
+		         std::string_view{"ghp_\ta"},
+		         std::string_view{embeddedNull},
+		     }) {
+			REQUIRE_FALSE(detail::isValidBearerToken(badToken));
+			REQUIRE_FALSE(detail::buildCurlBearerAuthConfig(badToken).has_value());
+			REQUIRE_FALSE(detail::buildAuthenticatedGitHubApiCurlRequest(
+			    "curl", "https://api.github.com/repos/itergen-systems/Rightstamp/releases/latest", badToken)
+			        .has_value());
+		}
+	}
+
+	SECTION("authenticated curl request passes config on stdin without exposing token in args") {
+		constexpr std::string_view token = "ghp_SecretTokenValue_12345";
+		constexpr std::string_view url = "https://api.github.com/repos/itergen-systems/Rightstamp/releases/latest";
+		const auto req = detail::buildAuthenticatedGitHubApiCurlRequest("curl", url, token);
+		REQUIRE(req.has_value());
+		REQUIRE_FALSE(argsContainSubstring(req->args, token));
+		REQUIRE_FALSE(argsContainSubstring(req->args, "Authorization"));
+		REQUIRE_FALSE(argsContainSubstring(req->args, "Bearer"));
+
+		bool foundConfigStdin = false;
+		for (std::size_t i = 0; i + 1U < req->args.size(); ++i) {
+			if (req->args[i] == "--config" && req->args[i + 1U] == "-") {
+				foundConfigStdin = true;
+				break;
+			}
+		}
+		REQUIRE(foundConfigStdin);
+		REQUIRE(req->stdinData.has_value());
+		REQUIRE(*req->stdinData == "header = \"Authorization: Bearer " + std::string{token} + "\"\n");
+	}
+}
+
+TEST_CASE("util::runProcess pipes stdin data safely across small, empty, large, and early-exit children", "[util]") {
+	using rightstamp::util::ProcessRequest;
+	using rightstamp::util::runProcess;
+
+#ifdef _WIN32
+	const std::vector<std::string> echoArgs = {"powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+	    "$in=[Console]::OpenStandardInput();$out=[Console]::OpenStandardOutput();$in.CopyTo($out);$out.Flush()"};
+	const std::vector<std::string> earlyExitArgs = {"cmd.exe", "/c", "exit", "0"};
+#else
+	const std::vector<std::string> echoArgs = {"cat"};
+	const std::vector<std::string> earlyExitArgs = {"true"};
+#endif
+
+	SECTION("small payload round-trips over stdin") {
+		ProcessRequest req;
+		req.args = echoArgs;
+		req.stdinData = "header = \"Authorization: Bearer ghp_test123\"\n";
+		const auto res = runProcess(req);
+		REQUIRE(res.hasValue());
+		REQUIRE(res.value().exitCode == 0);
+		REQUIRE(res.value().stdoutData == *req.stdinData);
+	}
+
+	SECTION("empty payload closes child stdin cleanly") {
+		ProcessRequest req;
+		req.args = echoArgs;
+		req.stdinData = "";
+		const auto res = runProcess(req);
+		REQUIRE(res.hasValue());
+		REQUIRE(res.value().exitCode == 0);
+		REQUIRE(res.value().stdoutData.empty());
+	}
+
+	SECTION("large payload exceeding pipe buffer round-trips without deadlock") {
+		ProcessRequest req;
+		req.args = echoArgs;
+		req.stdinData = std::string(131072U, 'A') + "\n";
+		const auto res = runProcess(req);
+		REQUIRE(res.hasValue());
+		REQUIRE(res.value().exitCode == 0);
+		REQUIRE(res.value().stdoutData == *req.stdinData);
+	}
+
+	SECTION("large payload piped to early-exit child does not deadlock or trigger SIGPIPE") {
+		ProcessRequest req;
+		req.args = earlyExitArgs;
+		req.stdinData = std::string(131072U, 'B') + "\n";
+		const auto res = runProcess(req);
+		REQUIRE(res.hasValue());
+		REQUIRE(res.value().exitCode == 0);
+	}
+}
+
+TEST_CASE("shell scripts and GitHub Action pass curl bearer auth via --config - on stdin", "[self][security]") {
+	const std::filesystem::path sourceRoot{RIGHTSTAMP_SOURCE_DIR};
+	for (const std::string_view relPath : {
+	         "scripts/install.sh",
+	         "scripts/rightstamp-hook.sh",
+	         "action.yml",
+	     }) {
+		const std::filesystem::path fullPath = sourceRoot / relPath;
+		INFO("Checking " << fullPath.string());
+		std::ifstream in(fullPath, std::ios::binary);
+		REQUIRE(in.is_open());
+		std::ostringstream buf;
+		buf << in.rdbuf();
+		const std::string content = buf.str();
+		REQUIRE_FALSE(content.empty());
+		REQUIRE(content.find("-H \"Authorization: Bearer") == std::string::npos);
+		REQUIRE(content.find("-H 'Authorization: Bearer") == std::string::npos);
+		REQUIRE(content.find("--config -") != std::string::npos);
+		REQUIRE(content.find("header = \"Authorization: Bearer %s\"\\n") != std::string::npos);
 	}
 }

@@ -185,6 +185,18 @@ std::string drainPipe(HANDLE pipe) {
 	return data;
 }
 
+void writePipeAll(HANDLE pipe, std::string_view data) {
+	constexpr std::size_t kWriteChunkBytes = 4096U;
+	while (!data.empty()) {
+		const auto toWrite = static_cast<DWORD>(std::min(data.size(), kWriteChunkBytes));
+		DWORD bytesWritten = 0U;
+		if (WriteFile(pipe, data.data(), toWrite, &bytesWritten, nullptr) == 0 || bytesWritten == 0U) {
+			break;
+		}
+		data.remove_prefix(static_cast<std::size_t>(bytesWritten));
+	}
+}
+
 std::string formatWin32Error(DWORD errorCode) {
 	return "Win32 error " + std::to_string(errorCode);
 }
@@ -311,13 +323,35 @@ Result<ProcessOutput, std::string> runProcess(const ProcessRequest& request) {
 	HandleGuard stderrWrite{stderrWriteRaw};
 	SetHandleInformation(stderrRead.handle, HANDLE_FLAG_INHERIT, 0);
 
-	HandleGuard nulInput{CreateFileW(
-	    L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)};
+	HandleGuard stdinRead;
+	HandleGuard stdinWrite;
+	HandleGuard nulInput;
+	if (request.stdinData.has_value()) {
+		HANDLE stdinReadRaw = nullptr;
+		HANDLE stdinWriteRaw = nullptr;
+		if (CreatePipe(&stdinReadRaw, &stdinWriteRaw, &sa, 0) == 0) {
+			return Result<ProcessOutput, std::string>::err(
+			    "failed to create stdin pipe: " + formatWin32Error(GetLastError()));
+		}
+		stdinRead.reset(stdinReadRaw);
+		stdinWrite.reset(stdinWriteRaw);
+		if (SetHandleInformation(stdinWrite.handle, HANDLE_FLAG_INHERIT, 0) == 0) {
+			return Result<ProcessOutput, std::string>::err(
+			    "failed to configure stdin pipe handle: " + formatWin32Error(GetLastError()));
+		}
+	} else {
+		nulInput.reset(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING,
+		    FILE_ATTRIBUTE_NORMAL, nullptr));
+	}
 
 	STARTUPINFOW si{};
 	si.cb = sizeof(STARTUPINFOW);
 	si.dwFlags = STARTF_USESTDHANDLES;
-	si.hStdInput = (nulInput.handle != INVALID_HANDLE_VALUE) ? nulInput.handle : nullptr;
+	if (request.stdinData.has_value()) {
+		si.hStdInput = stdinRead.handle;
+	} else {
+		si.hStdInput = (nulInput.handle != INVALID_HANDLE_VALUE) ? nulInput.handle : nullptr;
+	}
 	si.hStdOutput = stdoutWrite.handle;
 	si.hStdError = stderrWrite.handle;
 
@@ -351,9 +385,22 @@ Result<ProcessOutput, std::string> runProcess(const ProcessRequest& request) {
 	HandleGuard processHandle{pi.hProcess};
 	HandleGuard threadHandle{pi.hThread};
 
+	stdinRead.reset();
 	stdoutWrite.reset();
 	stderrWrite.reset();
 	nulInput.reset();
+
+	std::thread stdinThread;
+	if (request.stdinData.has_value()) {
+		if (request.stdinData->empty()) {
+			stdinWrite.reset();
+		} else {
+			stdinThread = std::thread([&stdinWrite, inputView = std::string_view{*request.stdinData}]() {
+				writePipeAll(stdinWrite.handle, inputView);
+				stdinWrite.reset();
+			});
+		}
+	}
 
 	std::string stderrData;
 	std::thread stderrThread([&stderrData, handle = stderrRead.handle]() { stderrData = drainPipe(handle); });
@@ -362,6 +409,10 @@ Result<ProcessOutput, std::string> runProcess(const ProcessRequest& request) {
 	stderrThread.join();
 
 	WaitForSingleObject(processHandle.handle, INFINITE);
+
+	if (stdinThread.joinable()) {
+		stdinThread.join();
+	}
 
 	DWORD rawExitCode = 1;
 	GetExitCodeProcess(processHandle.handle, &rawExitCode);
@@ -511,6 +562,7 @@ Result<int, std::string> runElevatedWindowsProcess(
 #else
 
 #include <cerrno>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
@@ -547,6 +599,48 @@ struct FdGuard {
 	}
 };
 
+class ScopedSigpipeBlock {
+  public:
+	ScopedSigpipeBlock() noexcept {
+		sigemptyset(&sigpipeSet);
+		sigaddset(&sigpipeSet, SIGPIPE);
+		if (::pthread_sigmask(SIG_BLOCK, &sigpipeSet, &oldMask) == 0) {
+			active = true;
+			wasBlocked = (sigismember(&oldMask, SIGPIPE) == 1);
+		}
+	}
+
+	~ScopedSigpipeBlock() {
+		if (!active) {
+			return;
+		}
+		if (sawEpipe && !wasBlocked) {
+			sigset_t pending{};
+			if (::sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1) {
+				int sig = 0;
+				(void)::sigwait(&sigpipeSet, &sig);
+			}
+		}
+		(void)::pthread_sigmask(SIG_SETMASK, &oldMask, nullptr);
+	}
+
+	ScopedSigpipeBlock(const ScopedSigpipeBlock&) = delete;
+	ScopedSigpipeBlock& operator=(const ScopedSigpipeBlock&) = delete;
+	ScopedSigpipeBlock(ScopedSigpipeBlock&&) = delete;
+	ScopedSigpipeBlock& operator=(ScopedSigpipeBlock&&) = delete;
+
+	void markEpipe() noexcept {
+		sawEpipe = true;
+	}
+
+  private:
+	sigset_t sigpipeSet{};
+	sigset_t oldMask{};
+	bool active = false;
+	bool wasBlocked = false;
+	bool sawEpipe = false;
+};
+
 [[noreturn]] void execWithArgs(const ProcessRequest& request) {
 	if (!request.workingDirectory.empty()) {
 		if (::chdir(request.workingDirectory.c_str()) != 0) {
@@ -570,17 +664,27 @@ struct FdGuard {
 	::_exit(127);
 }
 
-[[noreturn]] void execChildProcess(const ProcessRequest& request, FdGuard& stdoutRead, FdGuard& stdoutWrite,
-    FdGuard& stderrRead, FdGuard& stderrWrite) {
-	const int devNull = ::open("/dev/null", O_RDONLY);
-	if (devNull >= 0) {
-		::dup2(devNull, STDIN_FILENO);
-		::close(devNull);
+[[noreturn]] void execChildProcess(const ProcessRequest& request, FdGuard& stdinRead, FdGuard& stdinWrite,
+    FdGuard& stdoutRead, FdGuard& stdoutWrite, FdGuard& stderrRead, FdGuard& stderrWrite) {
+	if (stdinRead.fd >= 0) {
+		if (stdinRead.fd != STDIN_FILENO) {
+			::dup2(stdinRead.fd, STDIN_FILENO);
+		} else {
+			stdinRead.fd = -1;
+		}
+	} else {
+		const int devNull = ::open("/dev/null", O_RDONLY);
+		if (devNull >= 0 && devNull != STDIN_FILENO) {
+			::dup2(devNull, STDIN_FILENO);
+			::close(devNull);
+		}
 	}
 
 	::dup2(stdoutWrite.fd, STDOUT_FILENO);
 	::dup2(stderrWrite.fd, STDERR_FILENO);
 
+	stdinRead.reset();
+	stdinWrite.reset();
 	stdoutRead.reset();
 	stdoutWrite.reset();
 	stderrRead.reset();
@@ -596,30 +700,93 @@ bool readPipeChunk(int fd, std::string& dest) {
 		dest.append(buffer.data(), static_cast<std::size_t>(bytesRead));
 		return true;
 	}
+	return bytesRead < 0 && errno == EINTR;
+}
+
+bool writePipeChunk(int fd, std::string_view& remaining, ScopedSigpipeBlock& sigpipeGuard) {
+	const ssize_t written = ::write(fd, remaining.data(), remaining.size());
+	if (written > 0) {
+		remaining.remove_prefix(static_cast<std::size_t>(written));
+		return !remaining.empty();
+	}
+	if (written < 0) {
+		if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
+			return true;
+		}
+		if (errno == EPIPE) {
+			sigpipeGuard.markEpipe();
+		}
+	}
 	return false;
 }
 
-void drainPipesPoll(int stdoutFd, int stderrFd, std::string& stdoutData, std::string& stderrData) {
+void configureStdinPipe(FdGuard& stdinWrite, std::string_view stdinRemaining) {
+	if (stdinWrite.fd < 0) {
+		return;
+	}
+	if (stdinRemaining.empty()) {
+		stdinWrite.reset();
+		return;
+	}
+	const int flags = ::fcntl(stdinWrite.fd, F_GETFL, 0);
+	if (flags >= 0) {
+		(void)::fcntl(stdinWrite.fd, F_SETFL, flags | O_NONBLOCK);
+	}
+}
+
+std::size_t addPollFd(std::array<pollfd, 3>& fds, nfds_t& nfds, int fd, short events) {
+	const auto idx = static_cast<std::size_t>(nfds);
+	fds.at(idx).fd = fd;
+	fds.at(idx).events = events;
+	++nfds;
+	return idx;
+}
+
+void handleStdinPollEvent(
+    short revents, FdGuard& stdinWrite, std::string_view& stdinRemaining, ScopedSigpipeBlock& sigpipeGuard) {
+	if ((revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+		stdinWrite.reset();
+		return;
+	}
+	if ((revents & POLLOUT) != 0 && !writePipeChunk(stdinWrite.fd, stdinRemaining, sigpipeGuard)) {
+		stdinWrite.reset();
+	}
+}
+
+bool drainIfReadable(const std::array<pollfd, 3>& fds, std::optional<std::size_t> idx, int fd, std::string& dest) {
+	constexpr short readableMask = POLLIN | POLLHUP | POLLERR | POLLNVAL;
+	if (!idx.has_value()) {
+		return false;
+	}
+	if ((fds.at(*idx).revents & readableMask) == 0) {
+		return true;
+	}
+	return readPipeChunk(fd, dest);
+}
+
+void pumpPipesPoll(FdGuard& stdinWrite, std::string_view stdinRemaining, int stdoutFd, int stderrFd,
+    std::string& stdoutData, std::string& stderrData) {
+	configureStdinPipe(stdinWrite, stdinRemaining);
+	ScopedSigpipeBlock sigpipeGuard;
+
 	bool stdoutOpen = true;
 	bool stderrOpen = true;
 
-	while (stdoutOpen || stderrOpen) {
-		std::array<pollfd, 2> fds{};
+	while (stdinWrite.fd >= 0 || stdoutOpen || stderrOpen) {
+		std::array<pollfd, 3> fds{};
 		nfds_t nfds = 0;
+		std::optional<std::size_t> stdinIdx;
 		std::optional<std::size_t> stdoutIdx;
 		std::optional<std::size_t> stderrIdx;
 
+		if (stdinWrite.fd >= 0) {
+			stdinIdx = addPollFd(fds, nfds, stdinWrite.fd, POLLOUT);
+		}
 		if (stdoutOpen) {
-			stdoutIdx = static_cast<std::size_t>(nfds);
-			fds.at(*stdoutIdx).fd = stdoutFd;
-			fds.at(*stdoutIdx).events = POLLIN;
-			++nfds;
+			stdoutIdx = addPollFd(fds, nfds, stdoutFd, POLLIN);
 		}
 		if (stderrOpen) {
-			stderrIdx = static_cast<std::size_t>(nfds);
-			fds.at(*stderrIdx).fd = stderrFd;
-			fds.at(*stderrIdx).events = POLLIN;
-			++nfds;
+			stderrIdx = addPollFd(fds, nfds, stderrFd, POLLIN);
 		}
 
 		const int ready = ::poll(fds.data(), nfds, -1);
@@ -630,14 +797,14 @@ void drainPipesPoll(int stdoutFd, int stderrFd, std::string& stdoutData, std::st
 			break;
 		}
 
-		constexpr short readableMask = POLLIN | POLLHUP | POLLERR | POLLNVAL;
-		if (stdoutIdx.has_value() && (fds.at(*stdoutIdx).revents & readableMask) != 0) {
-			stdoutOpen = readPipeChunk(stdoutFd, stdoutData);
+		if (stdinIdx.has_value()) {
+			handleStdinPollEvent(fds.at(*stdinIdx).revents, stdinWrite, stdinRemaining, sigpipeGuard);
 		}
-		if (stderrIdx.has_value() && (fds.at(*stderrIdx).revents & readableMask) != 0) {
-			stderrOpen = readPipeChunk(stderrFd, stderrData);
-		}
+		stdoutOpen = drainIfReadable(fds, stdoutIdx, stdoutFd, stdoutData);
+		stderrOpen = drainIfReadable(fds, stderrIdx, stderrFd, stderrData);
 	}
+
+	stdinWrite.reset();
 }
 
 int waitForChild(pid_t pid) {
@@ -658,6 +825,18 @@ int waitForChild(pid_t pid) {
 Result<ProcessOutput, std::string> runProcess(const ProcessRequest& request) {
 	if (request.args.empty()) {
 		return Result<ProcessOutput, std::string>::err("process command cannot be empty");
+	}
+
+	FdGuard stdinRead;
+	FdGuard stdinWrite;
+	if (request.stdinData.has_value()) {
+		std::array<int, 2> stdinPipe{-1, -1};
+		if (::pipe(stdinPipe.data()) != 0) {
+			return Result<ProcessOutput, std::string>::err(
+			    std::string{"failed to create stdin pipe: "} + std::strerror(errno));
+		}
+		stdinRead.reset(stdinPipe[0]);
+		stdinWrite.reset(stdinPipe[1]);
 	}
 
 	std::array<int, 2> stdoutPipe{-1, -1};
@@ -682,15 +861,18 @@ Result<ProcessOutput, std::string> runProcess(const ProcessRequest& request) {
 	}
 
 	if (pid == 0) {
-		execChildProcess(request, stdoutRead, stdoutWrite, stderrRead, stderrWrite);
+		execChildProcess(request, stdinRead, stdinWrite, stdoutRead, stdoutWrite, stderrRead, stderrWrite);
 	}
 
+	stdinRead.reset();
 	stdoutWrite.reset();
 	stderrWrite.reset();
 
 	std::string stdoutData;
 	std::string stderrData;
-	drainPipesPoll(stdoutRead.fd, stderrRead.fd, stdoutData, stderrData);
+	const std::string_view stdinView =
+	    request.stdinData.has_value() ? std::string_view{*request.stdinData} : std::string_view{};
+	pumpPipesPoll(stdinWrite, stdinView, stdoutRead.fd, stderrRead.fd, stdoutData, stderrData);
 
 	const int exitCode = waitForChild(pid);
 	return Result<ProcessOutput, std::string>::ok(ProcessOutput{

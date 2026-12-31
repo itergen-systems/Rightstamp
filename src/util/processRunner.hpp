@@ -20,6 +20,7 @@
 #include "util/result.hpp"
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -36,10 +37,13 @@ struct ProcessRequest {
 	std::vector<std::string> args;
 	std::filesystem::path workingDirectory;
 	std::vector<std::pair<std::string, std::string>> envOverrides;
+	std::optional<std::string> stdinData = std::nullopt;
 };
 
 /// Executes a process directly (without invoking a shell), capturing stdout, stderr,
-/// and exit code. Returns an error only if the process could not be spawned.
+/// and exit code. When `request.stdinData` is set, its bytes are piped to the child's
+/// stdin followed by EOF; otherwise stdin is redirected to the null device. Returns an
+/// error only if the process could not be spawned.
 [[nodiscard]] Result<ProcessOutput, std::string> runProcess(const ProcessRequest& request);
 
 /// Executes a process directly, inheriting the parent's stdin/stdout/stderr (for interactive

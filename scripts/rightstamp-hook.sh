@@ -198,12 +198,17 @@ resolve_latest_version() {
 	command -v curl >/dev/null 2>&1 || fail "'curl' is required to bootstrap Rightstamp automatically"
 	token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 	tag=""
-	if [ -n "$token" ]; then
-		tag=$(curl -fsSL -H "Authorization: Bearer $token" "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
-			| grep -Eo '"tag_name"[[:space:]]*:[[:space:]]*"v[^"]+"' \
-			| head -n 1 \
-			| sed -E 's/.*"v([^"]+)"$/\1/' || true)
-	fi
+	case "$token" in
+		""|*[!A-Za-z0-9._~+/=-]*)
+			;;
+		*)
+			tag=$(printf 'header = "Authorization: Bearer %s"\n' "$token" \
+				| curl -fsSL --config - "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
+				| grep -Eo '"tag_name"[[:space:]]*:[[:space:]]*"v[^"]+"' \
+				| head -n 1 \
+				| sed -E 's/.*"v([^"]+)"$/\1/' || true)
+			;;
+	esac
 	if [ -z "$tag" ]; then
 		eff_url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)
 		case "$eff_url" in

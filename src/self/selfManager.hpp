@@ -19,6 +19,7 @@
 
 #include "cli/cliOptions.hpp"
 #include "self/installInfo.hpp"
+#include "util/processRunner.hpp"
 #include "util/result.hpp"
 
 #include <cstdint>
@@ -145,6 +146,13 @@ namespace detail {
     const std::filesystem::path& targetExe, std::uint32_t parentPid, std::optional<std::uint32_t> stage1Pid);
 
 [[nodiscard]] bool isValidStatusPipeToken(std::string_view token) noexcept;
+
+[[nodiscard]] bool isValidBearerToken(std::string_view token) noexcept;
+
+[[nodiscard]] std::optional<std::string> buildCurlBearerAuthConfig(std::string_view token);
+
+[[nodiscard]] std::optional<util::ProcessRequest> buildAuthenticatedGitHubApiCurlRequest(
+    std::string_view curlCmd, std::string_view apiUrl, std::string_view token);
 
 [[nodiscard]] std::optional<std::string> removeWindowsPathEntry(std::string_view currentPath, std::string_view binDir);
 
