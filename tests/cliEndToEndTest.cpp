@@ -26,8 +26,19 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -93,6 +104,68 @@ struct TempGitRepo {
 		    });
 	}
 };
+
+struct ScopedRemovePath {
+	std::filesystem::path path;
+
+	explicit ScopedRemovePath(std::filesystem::path target) : path(std::move(target)) {}
+
+	~ScopedRemovePath() {
+		std::error_code ec;
+		std::filesystem::remove(path, ec);
+	}
+
+	ScopedRemovePath(const ScopedRemovePath&) = delete;
+	ScopedRemovePath& operator=(const ScopedRemovePath&) = delete;
+	ScopedRemovePath(ScopedRemovePath&&) = delete;
+	ScopedRemovePath& operator=(ScopedRemovePath&&) = delete;
+};
+
+struct ScopedRemoveDir {
+	std::filesystem::path path;
+
+	explicit ScopedRemoveDir(std::filesystem::path target) : path(std::move(target)) {}
+
+	~ScopedRemoveDir() {
+		std::error_code ec;
+		std::filesystem::remove_all(path, ec);
+	}
+
+	ScopedRemoveDir(const ScopedRemoveDir&) = delete;
+	ScopedRemoveDir& operator=(const ScopedRemoveDir&) = delete;
+	ScopedRemoveDir(ScopedRemoveDir&&) = delete;
+	ScopedRemoveDir& operator=(ScopedRemoveDir&&) = delete;
+};
+
+bool tryCreateDirectorySymlink(const std::filesystem::path& target, const std::filesystem::path& linkPath) {
+	std::error_code ec;
+	std::filesystem::create_directory_symlink(target, linkPath, ec);
+#ifdef _WIN32
+	return !ec;
+#else
+	REQUIRE_FALSE(ec);
+	return true;
+#endif
+}
+
+#ifdef _WIN32
+bool tryCreateDirectoryJunction(const std::filesystem::path& target, const std::filesystem::path& linkPath) {
+	std::wstring cmdLine = L"cmd.exe /d /c mklink /J \"" + linkPath.wstring() + L"\" \"" + target.wstring() + L"\"";
+	STARTUPINFOW startupInfo{};
+	startupInfo.cb = sizeof(startupInfo);
+	PROCESS_INFORMATION procInfo{};
+	if (CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
+	        &startupInfo, &procInfo) == 0) {
+		return false;
+	}
+	(void)WaitForSingleObject(procInfo.hProcess, INFINITE);
+	DWORD exitCode = 1U;
+	const BOOL gotExit = GetExitCodeProcess(procInfo.hProcess, &exitCode);
+	(void)CloseHandle(procInfo.hThread);
+	(void)CloseHandle(procInfo.hProcess);
+	return gotExit != 0 && exitCode == 0U;
+}
+#endif
 
 } // namespace
 
@@ -892,5 +965,109 @@ accept = ["hash_closed", "hash"]
 		REQUIRE(rightstamp::run(fixArgs, repo.path, out, err, 2026) == rightstamp::ExitCode::Ok);
 		REQUIRE(out.str().empty());
 		REQUIRE(err.str().empty());
+	}
+}
+
+TEST_CASE("CLI rejects full-scan files reached through Windows junctions or directory symlinks outside the repository",
+    "[app][e2e][security]") {
+	const auto writeAt = [](const std::filesystem::path& filePath, std::string_view content) {
+		std::filesystem::create_directories(filePath.parent_path());
+		std::ofstream out(filePath, std::ios::binary);
+		out.write(content.data(), static_cast<std::streamsize>(content.size()));
+	};
+	const auto readAt = [](const std::filesystem::path& filePath) {
+		std::ifstream in(filePath, std::ios::binary);
+		std::ostringstream ss;
+		ss << in.rdbuf();
+		return ss.str();
+	};
+
+	constexpr std::string_view simpleConfig = R"toml(
+excludes = ["rightstamp.toml"]
+
+[[license]]
+name = "proprietary"
+includes = ["**/*"]
+text = "Copyright (c) {{ startYear }} Example Ltd."
+)toml";
+
+#ifdef _WIN32
+	SECTION("full scan rejects files listed by git ls-files beneath an outside NTFS junction") {
+		const TempGitRepo repo{"junction_escape"};
+		const std::filesystem::path outsideDir =
+		    std::filesystem::temp_directory_path() / "rightstamp_e2e_junction_escape_outside";
+		std::error_code ec;
+		std::filesystem::remove_all(outsideDir, ec);
+		std::filesystem::create_directories(outsideDir);
+		const ScopedRemoveDir outsideGuard{outsideDir};
+
+		const std::string victimBody = "int victim() { return 0; }\n";
+		writeAt(outsideDir / "victim.cpp", victimBody);
+
+		repo.writeFile("rightstamp.toml", simpleConfig);
+		repo.writeFile("src/ok.cpp", "int ok() { return 1; }\n");
+		repo.runGitOk({"add", "."});
+		repo.commitAt("init", "2026-01-10T12:00:00+00:00");
+
+		const std::filesystem::path juncPath = repo.path / "junc";
+		const ScopedRemovePath removeJunc{juncPath};
+		REQUIRE(tryCreateDirectoryJunction(outsideDir, juncPath));
+
+		{
+			std::ostringstream out;
+			std::ostringstream err;
+			const std::array<std::string_view, 1> args{"check"};
+			REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Error);
+			REQUIRE(err.str().find("junc/victim.cpp") != std::string::npos);
+			REQUIRE(err.str().find("path is outside repository root") != std::string::npos);
+		}
+		{
+			std::ostringstream out;
+			std::ostringstream err;
+			const std::array<std::string_view, 1> args{"fix"};
+			REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Error);
+			REQUIRE(err.str().find("junc/victim.cpp") != std::string::npos);
+			REQUIRE(err.str().find("path is outside repository root") != std::string::npos);
+		}
+
+		REQUIRE(readAt(outsideDir / "victim.cpp") == victimBody);
+		REQUIRE(repo.readFile("src/ok.cpp").find("Copyright (c) 2026 Example Ltd.") != std::string::npos);
+	}
+#endif
+
+	SECTION("full scan rejects a tracked directory replaced by an external symlink") {
+		const TempGitRepo repo{"dir_symlink_escape"};
+		const std::filesystem::path outsideDir =
+		    std::filesystem::temp_directory_path() / "rightstamp_e2e_dir_symlink_escape_outside";
+		std::error_code ec;
+		std::filesystem::remove_all(outsideDir, ec);
+		std::filesystem::create_directories(outsideDir);
+		const ScopedRemoveDir outsideGuard{outsideDir};
+
+		const std::string externalBody = "int external() { return 0; }\n";
+		writeAt(outsideDir / "foo.cpp", externalBody);
+
+		repo.writeFile("rightstamp.toml", simpleConfig);
+		repo.writeFile("sub/foo.cpp", "int inside() { return 1; }\n");
+		repo.writeFile("src/ok.cpp", "int ok() { return 2; }\n");
+		repo.runGitOk({"add", "."});
+		repo.commitAt("init", "2026-01-10T12:00:00+00:00");
+
+		std::filesystem::remove_all(repo.path / "sub", ec);
+		REQUIRE_FALSE(ec);
+		const std::filesystem::path subLink = repo.path / "sub";
+		const ScopedRemovePath removeSub{subLink};
+		if (!tryCreateDirectorySymlink(outsideDir, subLink)) {
+			SKIP("creating symbolic links is not permitted in this Windows environment");
+		}
+
+		std::ostringstream out;
+		std::ostringstream err;
+		const std::array<std::string_view, 1> args{"fix"};
+		REQUIRE(rightstamp::run(args, repo.path, out, err, 2026) == rightstamp::ExitCode::Error);
+		REQUIRE(err.str().find("sub/foo.cpp") != std::string::npos);
+		REQUIRE(err.str().find("path is outside repository root") != std::string::npos);
+		REQUIRE(readAt(outsideDir / "foo.cpp") == externalBody);
+		REQUIRE(repo.readFile("src/ok.cpp").find("Copyright (c) 2026 Example Ltd.") != std::string::npos);
 	}
 }

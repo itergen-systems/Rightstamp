@@ -41,6 +41,16 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace rightstamp::engine {
 
 namespace {
@@ -63,11 +73,94 @@ std::filesystem::path normalizeExistingRoot(const std::filesystem::path& path) {
 	return canonical;
 }
 
+#ifdef _WIN32
+constexpr DWORD reparseTagNameSurrogateBit = 0x20000000UL;
+constexpr DWORD shareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+bool isWindowsNameSurrogateReparsePoint(const std::filesystem::path& path) {
+	const std::wstring wide = path.wstring();
+	const DWORD attrs = GetFileAttributesW(wide.c_str());
+	if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0UL) {
+		return false;
+	}
+	const HANDLE rawHandle = CreateFileW(wide.c_str(), FILE_READ_ATTRIBUTES, shareAll, nullptr, OPEN_EXISTING,
+	    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+	if (rawHandle == INVALID_HANDLE_VALUE) {
+		// Fail closed if the entry is a reparse point whose tag cannot be inspected.
+		return true;
+	}
+	FILE_ATTRIBUTE_TAG_INFO tagInfo{};
+	const BOOL queried = GetFileInformationByHandleEx(rawHandle, FileAttributeTagInfo, &tagInfo, sizeof(tagInfo));
+	(void)CloseHandle(rawHandle);
+	if (queried == 0) {
+		return true;
+	}
+	return (tagInfo.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0UL &&
+	    (tagInfo.ReparseTag & reparseTagNameSurrogateBit) != 0UL;
+}
+#endif
+
+bool isSymlinkOrJunction([[maybe_unused]] const std::filesystem::path& path, std::filesystem::file_status symStatus) {
+	if (std::filesystem::is_symlink(symStatus)) {
+		return true;
+	}
+#ifdef _WIN32
+	return isWindowsNameSurrogateReparsePoint(path);
+#else
+	return false;
+#endif
+}
+
+bool hasUnsafeRelativePath(std::string_view relPath) {
+	if (relPath.empty() || relPath.find('\0') != std::string_view::npos) {
+		return true;
+	}
+	const std::filesystem::path path{relPath};
+	if (path.is_absolute() || path.has_root_name() || path.has_root_directory()) {
+		return true;
+	}
+	return std::ranges::any_of(path, [](const std::filesystem::path& part) { return part == ".."; });
+}
+
+bool hasSymlinkOrJunctionAncestor(const std::filesystem::path& canonicalRoot, std::string_view relPath) {
+	const std::filesystem::path relParent = std::filesystem::path{relPath}.parent_path();
+	std::filesystem::path current = canonicalRoot;
+	for (const std::filesystem::path& part : relParent) {
+		if (part.empty() || part == ".") {
+			continue;
+		}
+		current /= part;
+		std::error_code ec;
+		const auto status = std::filesystem::symlink_status(current, ec);
+		if (ec) {
+			return true;
+		}
+		if (isSymlinkOrJunction(current, status)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 std::optional<std::string> toRepoRelativeIfInside(
     const std::filesystem::path& candidatePath, const std::filesystem::path& canonicalRoot) {
+	const std::filesystem::path filename = candidatePath.filename();
+	if (filename.empty() || filename == "." || filename == "..") {
+		return std::nullopt;
+	}
+
 	const std::filesystem::path parent = candidatePath.parent_path();
-	const std::filesystem::path resolvedParent = parent.empty() ? canonicalRoot : normalizeExistingRoot(parent);
-	const std::filesystem::path resolvedPath = resolvedParent / candidatePath.filename();
+	std::filesystem::path resolvedParent;
+	if (parent.empty()) {
+		resolvedParent = canonicalRoot;
+	} else {
+		std::error_code ec;
+		resolvedParent = std::filesystem::canonical(parent, ec);
+		if (ec) {
+			return std::nullopt;
+		}
+	}
+	const std::filesystem::path resolvedPath = resolvedParent / filename;
 
 	const std::filesystem::path rel = resolvedPath.lexically_relative(canonicalRoot);
 	if (rel.empty() || rel.is_absolute()) {
@@ -130,10 +223,15 @@ void recordReport(PipelineSummary& summary, std::string path, FileStatus status,
 void expandDirectoryTargets(const std::filesystem::path& candidate, const std::string& rawArg,
     const std::filesystem::path& canonicalRoot, const std::set<std::string, std::less<>>& allowedRepoFiles,
     std::set<std::string, std::less<>>& seenTargets, std::vector<std::string>& targetFiles, PipelineSummary& summary) {
-	const std::filesystem::path canonicalDir = normalizeExistingRoot(candidate);
+	std::error_code dirEc;
+	const std::filesystem::path canonicalDir = std::filesystem::canonical(candidate, dirEc);
+	if (dirEc) {
+		recordReport(summary, rawArg, FileStatus::Error, "path is outside repository root");
+		return;
+	}
 	const std::filesystem::path dirRel = canonicalDir.lexically_relative(canonicalRoot);
 	const std::string dirRelStr = dirRel.generic_string();
-	if (dirRel.is_absolute() || dirRelStr == ".." || dirRelStr.starts_with("../")) {
+	if (dirRel.empty() || dirRel.is_absolute() || dirRelStr == ".." || dirRelStr.starts_with("../")) {
 		recordReport(summary, rawArg, FileStatus::Error, "path is outside repository root");
 		return;
 	}
@@ -149,13 +247,17 @@ void expandDirectoryTargets(const std::filesystem::path& candidate, const std::s
 			iterEc.clear();
 			continue;
 		}
+		if (isSymlinkOrJunction(it->path(), entryStatus)) {
+			it.disable_recursion_pending();
+			continue;
+		}
 		if (std::filesystem::is_directory(entryStatus)) {
 			if (it->path().filename() == ".git") {
 				it.disable_recursion_pending();
 			}
 			continue;
 		}
-		if (std::filesystem::is_symlink(entryStatus) || !std::filesystem::is_regular_file(entryStatus)) {
+		if (!std::filesystem::is_regular_file(entryStatus)) {
 			continue;
 		}
 		const std::string entryRel =
@@ -191,7 +293,7 @@ void resolveSingleExplicitPath(const std::string& rawArg, const std::filesystem:
 		recordReport(summary, rawArg, FileStatus::Error, "path does not exist");
 		return;
 	}
-	if (std::filesystem::is_symlink(symStatus)) {
+	if (isSymlinkOrJunction(candidate, symStatus)) {
 		const auto relOpt = toRepoRelativeIfInside(candidate, canonicalRoot);
 		recordReport(summary, relOpt.value_or(rawArg), FileStatus::SkippedSymlink);
 		return;
@@ -324,7 +426,41 @@ FileStatus mapNonUpdatedStatus(document::DocumentStatus status) noexcept {
 	return FileStatus::Error;
 }
 
+std::optional<std::filesystem::path> resolveConfinedTargetPath(
+    const std::filesystem::path& canonicalRoot, const std::string& relPath, PipelineSummary& summary) {
+	std::filesystem::path fullPath = canonicalRoot / std::filesystem::path{relPath};
+	std::error_code statusEc;
+	const auto symStatus = std::filesystem::symlink_status(fullPath, statusEc);
+	if (statusEc || !std::filesystem::exists(symStatus)) {
+		recordReport(summary, relPath, FileStatus::Error, "file no longer exists on disk");
+		return std::nullopt;
+	}
+
+	const auto resolvedRelOpt = toRepoRelativeIfInside(fullPath, canonicalRoot);
+	if (!resolvedRelOpt.has_value() || resolvedRelOpt->empty()) {
+		recordReport(summary, relPath, FileStatus::Error, "path is outside repository root");
+		return std::nullopt;
+	}
+
+	if (isSymlinkOrJunction(fullPath, symStatus) || hasSymlinkOrJunctionAncestor(canonicalRoot, relPath)) {
+		recordReport(summary, relPath, FileStatus::SkippedSymlink);
+		return std::nullopt;
+	}
+
+	if (!std::filesystem::is_regular_file(symStatus)) {
+		recordReport(summary, relPath, FileStatus::Error, "path is not a regular file");
+		return std::nullopt;
+	}
+
+	return fullPath;
+}
+
 void processSingleFile(const FileExecutionContext& ctx, const std::string& relPath, PipelineSummary& summary) {
+	if (hasUnsafeRelativePath(relPath)) {
+		recordReport(summary, relPath, FileStatus::Error, "path is outside repository root");
+		return;
+	}
+
 	const config::ScopeMatch scopeMatch = ctx.scopeResolver->resolve(relPath);
 	if (scopeMatch.outcome == config::ScopeOutcome::ExcludedImplicit ||
 	    scopeMatch.outcome == config::ScopeOutcome::ExcludedGlobal) {
@@ -342,17 +478,11 @@ void processSingleFile(const FileExecutionContext& ctx, const std::string& relPa
 		return;
 	}
 
-	const std::filesystem::path fullPath = *ctx.canonicalRoot / std::filesystem::path{relPath};
-	std::error_code statusEc;
-	const auto symStatus = std::filesystem::symlink_status(fullPath, statusEc);
-	if (statusEc || !std::filesystem::exists(symStatus)) {
-		recordReport(summary, relPath, FileStatus::Error, "file no longer exists on disk");
+	const auto fullPathOpt = resolveConfinedTargetPath(*ctx.canonicalRoot, relPath, summary);
+	if (!fullPathOpt.has_value()) {
 		return;
 	}
-	if (std::filesystem::is_symlink(symStatus)) {
-		recordReport(summary, relPath, FileStatus::SkippedSymlink);
-		return;
-	}
+	const std::filesystem::path& fullPath = *fullPathOpt;
 
 	auto contentRes = readBinaryFile(fullPath);
 	if (!contentRes) {
