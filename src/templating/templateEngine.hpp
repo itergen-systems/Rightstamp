@@ -35,13 +35,24 @@ struct TemplateError {
 	[[nodiscard]] std::string format() const;
 };
 
+struct TemplateLimits {
+	std::size_t maxBlockDepth = 64U;
+	std::size_t maxExprDepth = 64U;
+	std::size_t maxOutputBytes = 1024U * 1024U;
+	std::size_t maxValueBytes = 1024U * 1024U;
+	std::size_t maxTotalVariableBytes = 4U * 1024U * 1024U;
+	std::size_t maxEvalSteps = 100'000U;
+};
+
 struct CompiledProgram;
 
 class Template {
   public:
-	[[nodiscard]] static util::Result<Template, TemplateError> parse(std::string_view source);
+	[[nodiscard]] static util::Result<Template, TemplateError> parse(
+	    std::string_view source, const TemplateLimits& limits = {});
 
-	[[nodiscard]] util::Result<std::string, TemplateError> render(const TemplateContext& context) const;
+	[[nodiscard]] util::Result<std::string, TemplateError> render(
+	    const TemplateContext& context, const TemplateLimits& limits = {}) const;
 
   private:
 	explicit Template(std::shared_ptr<const CompiledProgram> compiledProgram);
