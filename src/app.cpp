@@ -112,6 +112,9 @@ std::optional<ExitCode> tryHandleImmediateCommand(const cli::CliOptions& opts, s
 			    .targetVersion = opts.targetVersion,
 			    .checkOnly = opts.checkOnly,
 			    .verbosity = opts.verbosity,
+			    .internalElevatedWorker = opts.internalElevatedWorker,
+			    .internalParentPid = opts.internalParentPid,
+			    .internalStatusPipe = opts.internalStatusPipe,
 			};
 			const auto selfCode = self::runSelfUpdate(updateOpts, out, err);
 			return selfCode == self::SelfExitCode::Ok ? ExitCode::Ok : ExitCode::Error;
@@ -120,6 +123,12 @@ std::optional<ExitCode> tryHandleImmediateCommand(const cli::CliOptions& opts, s
 			const self::SelfUninstallOptions uninstallOpts{
 			    .assumeYes = opts.assumeYes,
 			    .verbosity = opts.verbosity,
+			    .internalElevatedWorker = opts.internalElevatedWorker,
+			    .internalUninstallHelper = opts.internalUninstallHelper,
+			    .internalParentPid = opts.internalParentPid,
+			    .internalStage1Pid = opts.internalStage1Pid,
+			    .internalStatusPipe = opts.internalStatusPipe,
+			    .internalTargetExe = opts.internalTargetExe,
 			};
 			const auto selfCode = self::runSelfUninstall(uninstallOpts, std::cin, out, err);
 			return selfCode == self::SelfExitCode::Ok ? ExitCode::Ok : ExitCode::Error;

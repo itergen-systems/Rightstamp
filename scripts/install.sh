@@ -469,10 +469,15 @@ write_install_receipt() {
 		receipt_modify_path="true"
 	fi
 
+	receipt_scope="$SCOPE"
+	if [ -z "$VENDOR_APP_DIR" ]; then
+		receipt_scope="custom"
+	fi
+
 	{
 		printf 'schema_version = 1\n'
 		printf 'install_method = "standalone"\n'
-		printf 'scope = "%s"\n' "$(toml_escape "$SCOPE")"
+		printf 'scope = "%s"\n' "$(toml_escape "$receipt_scope")"
 		printf 'modify_path = %s\n' "$receipt_modify_path"
 		if [ -n "$receipt_app_dir" ]; then
 			printf 'app_dir = "%s"\n' "$(toml_escape "$receipt_app_dir")"

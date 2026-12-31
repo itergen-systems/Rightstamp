@@ -17,8 +17,11 @@
 
 #include "cli/cliParser.hpp"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -61,6 +64,89 @@ std::optional<std::string> parseConfigOption(
 	return std::nullopt;
 }
 
+bool hasAnyInternalOption(const CliOptions& opts) noexcept {
+	return opts.internalElevatedWorker || opts.internalUninstallHelper || opts.internalParentPid.has_value() ||
+	    opts.internalStage1Pid.has_value() || opts.internalStatusPipe.has_value() || opts.internalTargetExe.has_value();
+}
+
+std::optional<std::uint32_t> parsePositiveUint32(std::string_view raw) noexcept {
+	if (raw.empty()) {
+		return std::nullopt;
+	}
+	std::uint64_t value = 0;
+	for (const char ch : raw) {
+		if (ch < '0' || ch > '9') {
+			return std::nullopt;
+		}
+		value = (value * 10U) + static_cast<std::uint64_t>(ch - '0');
+		if (value > std::numeric_limits<std::uint32_t>::max()) {
+			return std::nullopt;
+		}
+	}
+	if (value == 0U) {
+		return std::nullopt;
+	}
+	return static_cast<std::uint32_t>(value);
+}
+
+bool isValidPipeToken(std::string_view token) noexcept {
+	if (token.empty() || token.size() > 64U) {
+		return false;
+	}
+	return std::ranges::all_of(token, [](char ch) {
+		const bool isAlphaNum = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+		return isAlphaNum || ch == '_' || ch == '-';
+	});
+}
+
+std::optional<std::string> parseInternalFlag(std::string_view arg, CliOptions& options) {
+	if (arg == "--internal-elevated-worker") {
+		options.internalElevatedWorker = true;
+		return std::nullopt;
+	}
+	if (arg == "--internal-uninstall-helper") {
+		options.internalUninstallHelper = true;
+		return std::nullopt;
+	}
+	constexpr std::string_view parentPidPrefix = "--internal-parent-pid=";
+	if (arg.starts_with(parentPidPrefix)) {
+		const auto parsed = parsePositiveUint32(arg.substr(parentPidPrefix.size()));
+		if (!parsed.has_value()) {
+			return "option '--internal-parent-pid' requires a positive 32-bit integer";
+		}
+		options.internalParentPid = *parsed;
+		return std::nullopt;
+	}
+	constexpr std::string_view stage1PidPrefix = "--internal-stage1-pid=";
+	if (arg.starts_with(stage1PidPrefix)) {
+		const auto parsed = parsePositiveUint32(arg.substr(stage1PidPrefix.size()));
+		if (!parsed.has_value()) {
+			return "option '--internal-stage1-pid' requires a positive 32-bit integer";
+		}
+		options.internalStage1Pid = *parsed;
+		return std::nullopt;
+	}
+	constexpr std::string_view statusPipePrefix = "--internal-status-pipe=";
+	if (arg.starts_with(statusPipePrefix)) {
+		const std::string_view token = arg.substr(statusPipePrefix.size());
+		if (!isValidPipeToken(token)) {
+			return "option '--internal-status-pipe' has an invalid pipe token";
+		}
+		options.internalStatusPipe = std::string{token};
+		return std::nullopt;
+	}
+	constexpr std::string_view targetExePrefix = "--internal-target-exe=";
+	if (arg.starts_with(targetExePrefix)) {
+		const std::string_view target = arg.substr(targetExePrefix.size());
+		if (target.empty() || target.find('\0') != std::string_view::npos) {
+			return "option '--internal-target-exe' requires a non-empty executable path";
+		}
+		options.internalTargetExe = std::filesystem::path{target};
+		return std::nullopt;
+	}
+	return "unknown option '" + std::string{arg} + "'";
+}
+
 std::optional<std::string> parseFlag(std::span<const std::string_view> args, std::size_t& index, ParseState& state) {
 	const std::string_view arg = args[index];
 	if (arg == "-h" || arg == "--help") {
@@ -101,6 +187,9 @@ std::optional<std::string> parseFlag(std::span<const std::string_view> args, std
 	}
 	if (arg == "-c" || arg == "--config" || arg.starts_with("--config=")) {
 		return parseConfigOption(args, index, state.options);
+	}
+	if (arg.starts_with("--internal-")) {
+		return parseInternalFlag(arg, state.options);
 	}
 	return "unknown option '" + std::string{arg} + "'";
 }
@@ -153,6 +242,63 @@ std::optional<std::string> parsePositional(std::string_view arg, ParseState& sta
 	return "unknown command '" + std::string{arg} + "' (expected 'check', 'fix', or 'self')";
 }
 
+std::optional<std::string> validateWorkerOptions(const CliOptions& opts) {
+	if (opts.command == Command::SelfUpdate && !opts.targetVersion.has_value()) {
+		return "option '--internal-elevated-worker' for 'self update' requires an explicit target version";
+	}
+	if (opts.command == Command::SelfUninstall && !opts.assumeYes) {
+		return "option '--internal-elevated-worker' for 'self uninstall' requires '--yes'";
+	}
+	return std::nullopt;
+}
+
+std::optional<std::string> validateHelperOptions(const CliOptions& opts) {
+	if (opts.command != Command::SelfUninstall) {
+		return "option '--internal-uninstall-helper' is only valid with 'self uninstall'";
+	}
+	if (!opts.assumeYes) {
+		return "option '--internal-uninstall-helper' requires '--yes'";
+	}
+	if (!opts.internalTargetExe.has_value()) {
+		return "option '--internal-uninstall-helper' requires '--internal-target-exe'";
+	}
+	if (opts.internalStatusPipe.has_value()) {
+		return "option '--internal-status-pipe' is not valid with '--internal-uninstall-helper'";
+	}
+	return std::nullopt;
+}
+
+std::optional<std::string> validateInternalSelfOptions(const CliOptions& opts) {
+	if (opts.command == Command::SelfHelp) {
+		return "internal options are not valid with 'self' help";
+	}
+	if (opts.checkOnly) {
+		return "internal options cannot be used together with '--check'";
+	}
+	if (opts.internalElevatedWorker && opts.internalUninstallHelper) {
+		return "options '--internal-elevated-worker' and '--internal-uninstall-helper' cannot be combined";
+	}
+	if (opts.internalStatusPipe.has_value() && !opts.internalElevatedWorker) {
+		return "option '--internal-status-pipe' requires '--internal-elevated-worker'";
+	}
+	if (opts.internalTargetExe.has_value() && !opts.internalUninstallHelper) {
+		return "option '--internal-target-exe' requires '--internal-uninstall-helper'";
+	}
+	if (opts.internalStage1Pid.has_value() && !opts.internalUninstallHelper) {
+		return "option '--internal-stage1-pid' requires '--internal-uninstall-helper'";
+	}
+	if (opts.internalParentPid.has_value() && !opts.internalElevatedWorker && !opts.internalUninstallHelper) {
+		return "option '--internal-parent-pid' requires an internal worker or helper mode";
+	}
+	if (opts.internalElevatedWorker) {
+		return validateWorkerOptions(opts);
+	}
+	if (opts.internalUninstallHelper) {
+		return validateHelperOptions(opts);
+	}
+	return std::nullopt;
+}
+
 std::optional<std::string> validateSelfOptions(const CliOptions& opts) {
 	if (opts.configPath.has_value()) {
 		return "option '--config' is not valid with 'self' commands";
@@ -175,10 +321,16 @@ std::optional<std::string> validateSelfOptions(const CliOptions& opts) {
 	if (opts.assumeYes && opts.command != Command::SelfUninstall) {
 		return "option '--yes' is only valid with 'self uninstall'";
 	}
-	return std::nullopt;
+	if (!hasAnyInternalOption(opts)) {
+		return std::nullopt;
+	}
+	return validateInternalSelfOptions(opts);
 }
 
 std::optional<std::string> validateRepoOptions(const CliOptions& opts) {
+	if (hasAnyInternalOption(opts)) {
+		return "internal options are only valid with 'self' commands";
+	}
 	if (opts.dryRun && opts.command != Command::Fix) {
 		return "option '--dry-run' is only valid with the 'fix' subcommand";
 	}

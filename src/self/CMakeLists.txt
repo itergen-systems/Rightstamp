@@ -28,4 +28,5 @@ target_link_libraries(rightstamp_self
 	PRIVATE
 		rightstamp_warnings
 		tomlplusplus::tomlplusplus
+		$<$<PLATFORM_ID:Windows>:bcrypt;ole32;shell32;advapi32;user32>
 )

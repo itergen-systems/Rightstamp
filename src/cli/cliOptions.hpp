@@ -52,6 +52,12 @@ struct CliOptions {
 	Verbosity verbosity = Verbosity::Normal;
 	bool hasPathSeparator = false;
 	std::vector<std::string> paths;
+	bool internalElevatedWorker = false;
+	bool internalUninstallHelper = false;
+	std::optional<std::uint32_t> internalParentPid;
+	std::optional<std::uint32_t> internalStage1Pid;
+	std::optional<std::string> internalStatusPipe;
+	std::optional<std::filesystem::path> internalTargetExe;
 };
 
 } // namespace rightstamp::cli

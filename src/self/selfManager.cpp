@@ -22,22 +22,24 @@
 #include "util/sha256.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cctype>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <istream>
 #include <optional>
 #include <ostream>
-#include <random>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -48,11 +50,20 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <io.h>
+// clang-format off
 #include <windows.h>
+#include <bcrypt.h>
+#include <io.h>
+#include <sddl.h>
+// clang-format on
 #else
+#include <cerrno>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/random.h>
+#endif
 #endif
 
 namespace rightstamp::self {
@@ -60,6 +71,10 @@ namespace rightstamp::self {
 namespace {
 
 constexpr std::string_view kReleaseRepo = "itergen-systems/Rightstamp";
+constexpr std::size_t kRandomTokenBytes = 16U;
+constexpr int kMaxDirCreateAttempts = 64;
+constexpr std::size_t kMaxStatusPipeBytes = 16384U;
+constexpr std::string_view kWindowsAdminOnlySddl = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
 std::string trimWhitespace(std::string_view text) {
 	while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())) != 0) {
@@ -80,6 +95,13 @@ std::string toLowerAscii(std::string_view text) {
 	return out;
 }
 
+std::string trimTrailingSeparators(std::string_view raw) {
+	while (!raw.empty() && (raw.back() == '\\' || raw.back() == '/')) {
+		raw.remove_suffix(1);
+	}
+	return std::string{raw};
+}
+
 bool isHex64(std::string_view digest) {
 	if (digest.size() != 64U) {
 		return false;
@@ -87,15 +109,135 @@ bool isHex64(std::string_view digest) {
 	return std::ranges::all_of(digest, [](char ch) { return std::isxdigit(static_cast<unsigned char>(ch)) != 0; });
 }
 
-std::string readEnvString(const char* name) {
+std::string bytesToHex(const std::array<std::uint8_t, kRandomTokenBytes>& bytes) {
+	constexpr std::string_view hex = "0123456789abcdef";
+	std::string out;
+	out.reserve(bytes.size() * 2U);
+	for (const std::uint8_t b : bytes) {
+		out.push_back(hex[static_cast<std::size_t>((b >> 4U) & 0xFU)]);
+		out.push_back(hex[static_cast<std::size_t>(b & 0xFU)]);
+	}
+	return out;
+}
+
 #ifdef _WIN32
-	const int wideLen = MultiByteToWideChar(CP_UTF8, 0, name, -1, nullptr, 0);
-	if (wideLen <= 1) {
+std::wstring utf8ToWide(std::string_view utf8) {
+	if (utf8.empty()) {
 		return {};
 	}
-	std::wstring wideName(static_cast<std::size_t>(wideLen - 1), L'\0');
-	MultiByteToWideChar(CP_UTF8, 0, name, -1, wideName.data(), wideLen);
+	const int wideLen = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+	if (wideLen <= 0) {
+		return {};
+	}
+	std::wstring wide(static_cast<std::size_t>(wideLen), L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), wideLen);
+	return wide;
+}
 
+std::string wideToUtf8(std::wstring_view wide) {
+	if (wide.empty()) {
+		return {};
+	}
+	const int utf8Len =
+	    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+	if (utf8Len <= 0) {
+		return {};
+	}
+	std::string utf8(static_cast<std::size_t>(utf8Len), '\0');
+	WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), utf8.data(), utf8Len, nullptr, nullptr);
+	return utf8;
+}
+
+class HandleGuard {
+  public:
+	explicit HandleGuard(HANDLE raw = INVALID_HANDLE_VALUE) noexcept : handle(raw) {}
+
+	~HandleGuard() {
+		reset();
+	}
+
+	HandleGuard(const HandleGuard&) = delete;
+	HandleGuard& operator=(const HandleGuard&) = delete;
+	HandleGuard(HandleGuard&& other) noexcept : handle(std::exchange(other.handle, INVALID_HANDLE_VALUE)) {}
+	HandleGuard& operator=(HandleGuard&& other) noexcept {
+		if (this != &other) {
+			reset(std::exchange(other.handle, INVALID_HANDLE_VALUE));
+		}
+		return *this;
+	}
+
+	void reset(HANDLE replacement = INVALID_HANDLE_VALUE) noexcept {
+		if (isValid()) {
+			(void)CloseHandle(handle);
+		}
+		handle = replacement;
+	}
+
+	[[nodiscard]] bool isValid() const noexcept {
+		return handle != INVALID_HANDLE_VALUE && handle != nullptr;
+	}
+
+	[[nodiscard]] HANDLE get() const noexcept {
+		return handle;
+	}
+
+  private:
+	HANDLE handle = INVALID_HANDLE_VALUE;
+};
+
+class LocalFreeGuard {
+  public:
+	explicit LocalFreeGuard(HLOCAL raw = nullptr) noexcept : ptr(raw) {}
+
+	~LocalFreeGuard() {
+		if (ptr != nullptr) {
+			(void)LocalFree(ptr);
+		}
+	}
+
+	LocalFreeGuard(const LocalFreeGuard&) = delete;
+	LocalFreeGuard& operator=(const LocalFreeGuard&) = delete;
+	LocalFreeGuard(LocalFreeGuard&&) = delete;
+	LocalFreeGuard& operator=(LocalFreeGuard&&) = delete;
+
+	[[nodiscard]] HLOCAL get() const noexcept {
+		return ptr;
+	}
+
+  private:
+	HLOCAL ptr = nullptr;
+};
+
+class RegKeyGuard {
+  public:
+	explicit RegKeyGuard(HKEY raw = nullptr) noexcept : key(raw) {}
+
+	~RegKeyGuard() {
+		if (key != nullptr) {
+			(void)RegCloseKey(key);
+		}
+	}
+
+	RegKeyGuard(const RegKeyGuard&) = delete;
+	RegKeyGuard& operator=(const RegKeyGuard&) = delete;
+	RegKeyGuard(RegKeyGuard&&) = delete;
+	RegKeyGuard& operator=(RegKeyGuard&&) = delete;
+
+	[[nodiscard]] HKEY get() const noexcept {
+		return key;
+	}
+
+  private:
+	HKEY key = nullptr;
+};
+#endif
+
+std::string readEnvString(const char* name) {
+#ifdef _WIN32
+	const std::wstring wideName = utf8ToWide(name);
+	if (wideName.empty()) {
+		return {};
+	}
 	const DWORD needed = GetEnvironmentVariableW(wideName.c_str(), nullptr, 0);
 	if (needed == 0) {
 		return {};
@@ -106,34 +248,66 @@ std::string readEnvString(const char* name) {
 		return {};
 	}
 	wideVal.resize(static_cast<std::size_t>(written));
-
-	const int utf8Len =
-	    WideCharToMultiByte(CP_UTF8, 0, wideVal.data(), static_cast<int>(wideVal.size()), nullptr, 0, nullptr, nullptr);
-	if (utf8Len <= 0) {
-		return {};
-	}
-	std::string utf8(static_cast<std::size_t>(utf8Len), '\0');
-	WideCharToMultiByte(
-	    CP_UTF8, 0, wideVal.data(), static_cast<int>(wideVal.size()), utf8.data(), utf8Len, nullptr, nullptr);
-	return utf8;
+	return wideToUtf8(wideVal);
 #else
 	const char* raw = std::getenv(name);
 	return raw != nullptr ? std::string{raw} : std::string{};
 #endif
 }
 
-std::string randomHexSuffix() {
-	std::random_device rd;
-	const auto now = static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count());
-	std::mt19937_64 gen(now ^ (static_cast<std::uint64_t>(rd()) << 32U) ^ static_cast<std::uint64_t>(rd()));
-	const std::uint64_t val = gen();
-	constexpr std::string_view hex = "0123456789abcdef";
-	std::string out;
-	out.reserve(16U);
-	for (int shift = 60; shift >= 0; shift -= 4) {
-		out.push_back(hex[static_cast<std::size_t>((val >> static_cast<unsigned int>(shift)) & 0xFU)]);
+util::Result<std::string, std::string> randomHexToken() {
+	std::array<std::uint8_t, kRandomTokenBytes> bytes{};
+#ifdef _WIN32
+	const NTSTATUS status =
+	    BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+	if (status < 0) {
+		return util::Result<std::string, std::string>::err("failed to generate cryptographic random bytes (NTSTATUS " +
+		    std::to_string(static_cast<long>(status)) + ")");
 	}
-	return out;
+#elif defined(__APPLE__)
+	::arc4random_buf(bytes.data(), bytes.size());
+#else
+#ifdef __linux__
+	std::size_t filled = 0U;
+	while (filled < bytes.size()) {
+		const ssize_t got = ::getrandom(bytes.data() + filled, bytes.size() - filled, 0);
+		if (got > 0) {
+			filled += static_cast<std::size_t>(got);
+			continue;
+		}
+		if (got < 0 && errno == EINTR) {
+			continue;
+		}
+		break;
+	}
+	if (filled == bytes.size()) {
+		return util::Result<std::string, std::string>::ok(bytesToHex(bytes));
+	}
+#endif
+	const int fd = ::open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		const int err = errno;
+		return util::Result<std::string, std::string>::err(
+		    std::string{"failed to open /dev/urandom: "} + std::strerror(err));
+	}
+	std::size_t offset = 0U;
+	while (offset < bytes.size()) {
+		const ssize_t got = ::read(fd, bytes.data() + offset, bytes.size() - offset);
+		if (got > 0) {
+			offset += static_cast<std::size_t>(got);
+			continue;
+		}
+		if (got < 0 && errno == EINTR) {
+			continue;
+		}
+		const int err = errno;
+		(void)::close(fd);
+		return util::Result<std::string, std::string>::err(
+		    std::string{"failed to read /dev/urandom: "} + std::strerror(err));
+	}
+	(void)::close(fd);
+#endif
+	return util::Result<std::string, std::string>::ok(bytesToHex(bytes));
 }
 
 class TempDirGuard {
@@ -160,21 +334,6 @@ class TempDirGuard {
 	std::filesystem::path dirPath;
 };
 
-util::Result<std::filesystem::path, std::string> createTempDirectory(std::string_view prefix) {
-	std::error_code ec;
-	const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
-	if (ec) {
-		return util::Result<std::filesystem::path, std::string>::err(
-		    "failed to locate temporary directory: " + ec.message());
-	}
-	const std::filesystem::path dir = base / (std::string{prefix} + randomHexSuffix());
-	if (!std::filesystem::create_directories(dir, ec) || ec) {
-		return util::Result<std::filesystem::path, std::string>::err(
-		    "failed to create temporary directory '" + dir.string() + "': " + ec.message());
-	}
-	return util::Result<std::filesystem::path, std::string>::ok(dir);
-}
-
 util::Result<std::string, std::string> readTextFile(const std::filesystem::path& path) {
 	std::ifstream stream(path, std::ios::binary);
 	if (!stream.is_open()) {
@@ -189,8 +348,15 @@ util::Result<std::string, std::string> readTextFile(const std::filesystem::path&
 }
 
 util::Result<void, std::string> writeTextFile(const std::filesystem::path& path, std::string_view content) {
+	if (detail::isSymlinkOrReparsePoint(path)) {
+		return util::Result<void, std::string>::err("refusing to write through symbolic link '" + path.string() + "'");
+	}
 	std::error_code ec;
 	if (path.has_parent_path()) {
+		if (detail::isSymlinkOrReparsePoint(path.parent_path())) {
+			return util::Result<void, std::string>::err(
+			    "refusing to write into symbolic link directory '" + path.parent_path().string() + "'");
+		}
 		std::filesystem::create_directories(path.parent_path(), ec);
 		if (ec) {
 			return util::Result<void, std::string>::err(
@@ -214,6 +380,55 @@ std::string summarizeProcessFailure(std::string_view action, const util::Process
 		return std::string{action} + " failed (exit " + std::to_string(output.exitCode) + "): " + errText;
 	}
 	return std::string{action} + " failed with exit code " + std::to_string(output.exitCode);
+}
+
+void appendVerbosityFlag(std::vector<std::string>& args, cli::Verbosity verbosity) {
+	if (verbosity == cli::Verbosity::Quiet) {
+		args.emplace_back("-q");
+	} else if (verbosity == cli::Verbosity::Verbose) {
+		args.emplace_back("-v");
+	}
+}
+
+bool pathsReferToSameTarget(const std::filesystem::path& lhs, const std::filesystem::path& rhs) {
+	std::error_code ec1;
+	std::error_code ec2;
+	const std::filesystem::path canonLhs = std::filesystem::weakly_canonical(lhs, ec1);
+	const std::filesystem::path canonRhs = std::filesystem::weakly_canonical(rhs, ec2);
+	if (!ec1 && !ec2) {
+		return canonLhs == canonRhs;
+	}
+	return lhs.lexically_normal() == rhs.lexically_normal();
+}
+
+#ifndef _WIN32
+bool symlinkPointsToTarget(const std::filesystem::path& symlinkPath, const std::filesystem::path& targetExe) {
+	std::error_code ec;
+	const std::filesystem::path rawTarget = std::filesystem::read_symlink(symlinkPath, ec);
+	if (ec || rawTarget.empty()) {
+		return false;
+	}
+	const std::filesystem::path resolvedTarget =
+	    rawTarget.is_relative() ? (symlinkPath.parent_path() / rawTarget) : rawTarget;
+	if (resolvedTarget.lexically_normal() == targetExe.lexically_normal()) {
+		return true;
+	}
+	return pathsReferToSameTarget(resolvedTarget, targetExe);
+}
+#endif
+
+void removeDirIfEmptyNoFollow(const std::filesystem::path& dir) noexcept {
+	if (dir.empty() || detail::isSymlinkOrReparsePoint(dir)) {
+		return;
+	}
+	std::error_code ec;
+	if (!std::filesystem::is_directory(dir, ec) || ec) {
+		return;
+	}
+	ec.clear();
+	if (std::filesystem::is_empty(dir, ec) && !ec) {
+		std::filesystem::remove(dir, ec);
+	}
 }
 
 #ifdef _WIN32
@@ -243,138 +458,328 @@ std::filesystem::path resolvePowerShellExecutable() {
 	return std::filesystem::path{"powershell.exe"};
 }
 
-constexpr std::string_view kWindowsElevatedUpdateScript = R"ps1(
-param(
-	[int]$ParentPid,
-	[string]$SourceExe,
-	[string]$TargetExe,
-	[string]$ReceiptSource,
-	[string]$ReceiptTarget,
-	[string]$StatusFile
-)
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'Stop'
-try {
-	$targetDir = Split-Path -Parent $TargetExe
-	New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
-	$oldExe = "$TargetExe.old"
-	if (Test-Path -LiteralPath $oldExe) {
-		Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue
-	}
-	if (Test-Path -LiteralPath $TargetExe) {
-		Move-Item -LiteralPath $TargetExe -Destination $oldExe -Force
-	}
-	Copy-Item -LiteralPath $SourceExe -Destination $TargetExe -Force
-	if (-not [string]::IsNullOrEmpty($ReceiptSource) -and -not [string]::IsNullOrEmpty($ReceiptTarget)) {
-		$receiptDir = Split-Path -Parent $ReceiptTarget
-		New-Item -ItemType Directory -Path $receiptDir -Force | Out-Null
-		Copy-Item -LiteralPath $ReceiptSource -Destination $ReceiptTarget -Force
-	}
-	if (Test-Path -LiteralPath $oldExe) {
-		$env:RIGHTSTAMP_OLD_EXE = $oldExe
-		$cleanupCmd = "Wait-Process -Id $ParentPid -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 150; Remove-Item -LiteralPath `$env:RIGHTSTAMP_OLD_EXE -Force -ErrorAction SilentlyContinue"
-		Start-Process -FilePath (Get-Process -Id $PID).Path -WindowStyle Hidden -ArgumentList @('-NoProfile', '-NonInteractive', '-Command', $cleanupCmd) | Out-Null
-	}
-	Set-Content -LiteralPath $StatusFile -Value 'OK' -Encoding UTF8
-} catch {
-	Set-Content -LiteralPath $StatusFile -Value ("ERR:" + $_.Exception.Message) -Encoding UTF8
-	exit 1
-}
-)ps1";
-
-constexpr std::string_view kWindowsUninstallScript = R"ps1(
-param(
-	[int]$ParentPid,
-	[string]$AppDir,
-	[string]$VendorDir,
-	[string]$ExePath,
-	[string]$ReceiptPath,
-	[string]$BinDir,
-	[string]$RegScope,
-	[int]$IsCustom,
-	[int]$ModifyPath
-)
-Set-StrictMode -Version Latest
-$ErrorActionPreference = 'SilentlyContinue'
-
-try {
-	Wait-Process -Id $ParentPid -Timeout 15 -ErrorAction SilentlyContinue
-} catch {}
-
-Start-Sleep -Milliseconds 200
-
-for ($attempt = 0; $attempt -lt 12; $attempt++) {
-	$done = $true
-	if ($IsCustom -eq 1) {
-		if (Test-Path -LiteralPath $ExePath) {
-			Remove-Item -LiteralPath $ExePath -Force -ErrorAction SilentlyContinue
+util::Result<std::filesystem::path, std::string> windowsSystemTempRoot() {
+	std::vector<wchar_t> buffer(MAX_PATH, L'\0');
+	while (true) {
+		const UINT copied = GetWindowsDirectoryW(buffer.data(), static_cast<UINT>(buffer.size()));
+		if (copied == 0U) {
+			return util::Result<std::filesystem::path, std::string>::err(
+			    "failed to resolve Windows directory (Win32 error " + std::to_string(GetLastError()) + ")");
 		}
-		if (Test-Path -LiteralPath "$ExePath.old") {
-			Remove-Item -LiteralPath "$ExePath.old" -Force -ErrorAction SilentlyContinue
-		}
-		if (-not [string]::IsNullOrEmpty($ReceiptPath) -and (Test-Path -LiteralPath $ReceiptPath)) {
-			Remove-Item -LiteralPath $ReceiptPath -Force -ErrorAction SilentlyContinue
-		}
-		if (Test-Path -LiteralPath $ExePath) {
-			$done = $false
-		}
-	} else {
-		if (-not [string]::IsNullOrEmpty($AppDir) -and (Test-Path -LiteralPath $AppDir)) {
-			Remove-Item -LiteralPath $AppDir -Recurse -Force -ErrorAction SilentlyContinue
-		}
-		if (-not [string]::IsNullOrEmpty($AppDir) -and (Test-Path -LiteralPath $AppDir)) {
-			$done = $false
-		}
-	}
-	if ($done) {
-		break
-	}
-	Start-Sleep -Milliseconds 250
-}
-
-if ($IsCustom -eq 0 -and -not [string]::IsNullOrEmpty($VendorDir) -and (Test-Path -LiteralPath $VendorDir)) {
-	$remaining = @(Get-ChildItem -LiteralPath $VendorDir -Force -ErrorAction SilentlyContinue)
-	if ($remaining.Count -eq 0) {
-		Remove-Item -LiteralPath $VendorDir -Force -ErrorAction SilentlyContinue
-	}
-}
-
-if ($ModifyPath -eq 1 -and $IsCustom -eq 0 -and -not [string]::IsNullOrEmpty($BinDir)) {
-	try {
-		$normalized = $BinDir.TrimEnd('\')
-		$current = [Environment]::GetEnvironmentVariable('Path', $RegScope)
-		if (-not [string]::IsNullOrEmpty($current)) {
-			$entries = @($current -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-			$remainingEntries = @($entries | Where-Object { $_.TrimEnd('\') -ine $normalized })
-			if ($remainingEntries.Count -ne $entries.Count) {
-				[Environment]::SetEnvironmentVariable('Path', ($remainingEntries -join ';'), $RegScope)
-				try {
-					if (-not ('RightstampNative.EnvBroadcast' -as [type])) {
-						Add-Type -Namespace 'RightstampNative' -Name 'EnvBroadcast' -MemberDefinition @'
-							[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Auto)]
-							public static extern System.IntPtr SendMessageTimeout(
-								System.IntPtr hWnd, uint Msg, System.UIntPtr wParam, string lParam,
-								uint fuFlags, uint uTimeout, out System.UIntPtr lpdwResult);
-'@
-					}
-					$res = [System.UIntPtr]::Zero
-					[void][RightstampNative.EnvBroadcast]::SendMessageTimeout(
-						[System.IntPtr]0xffff, 0x001A, [System.UIntPtr]::Zero, 'Environment', 0x0002, 2000, [ref]$res
-					)
-				} catch {}
+		if (copied < buffer.size()) {
+			const std::filesystem::path winDir{std::wstring{buffer.data(), static_cast<std::size_t>(copied)}};
+			const std::filesystem::path tempRoot = winDir / "Temp";
+			std::error_code ec;
+			if (!std::filesystem::is_directory(tempRoot, ec) || ec) {
+				return util::Result<std::filesystem::path, std::string>::err(
+				    "Windows system Temp directory does not exist: '" + tempRoot.string() + "'");
 			}
+			if (detail::isSymlinkOrReparsePoint(tempRoot)) {
+				return util::Result<std::filesystem::path, std::string>::err(
+				    "Windows system Temp directory must not be a reparse point: '" + tempRoot.string() + "'");
+			}
+			return util::Result<std::filesystem::path, std::string>::ok(tempRoot);
 		}
-	} catch {}
+		if (buffer.size() >= 32768U) {
+			return util::Result<std::filesystem::path, std::string>::err("Windows directory path exceeds max length");
+		}
+		buffer.resize(buffer.size() * 2U, L'\0');
+	}
 }
 
-if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {
-	Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+util::Result<std::filesystem::path, std::string> createWindowsAdminOnlyDirectory(
+    const std::filesystem::path& parentRoot, std::string_view prefix) {
+	std::error_code ec;
+	if (!std::filesystem::is_directory(parentRoot, ec) || ec) {
+		return util::Result<std::filesystem::path, std::string>::err(
+		    "staging parent directory does not exist: '" + parentRoot.string() + "'");
+	}
+	if (detail::isSymlinkOrReparsePoint(parentRoot)) {
+		return util::Result<std::filesystem::path, std::string>::err(
+		    "staging parent directory must not be a symbolic link or reparse point: '" + parentRoot.string() + "'");
+	}
+
+	const std::wstring sddlWide = utf8ToWide(kWindowsAdminOnlySddl);
+	PSECURITY_DESCRIPTOR rawSd = nullptr;
+	if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddlWide.c_str(), SDDL_REVISION_1, &rawSd, nullptr) ==
+	        FALSE ||
+	    rawSd == nullptr) {
+		return util::Result<std::filesystem::path, std::string>::err(
+		    "failed to construct protected DACL (Win32 error " + std::to_string(GetLastError()) + ")");
+	}
+	const LocalFreeGuard sdGuard{rawSd};
+
+	SECURITY_ATTRIBUTES sa{};
+	sa.nLength = sizeof(SECURITY_ATTRIBUTES);
+	sa.lpSecurityDescriptor = rawSd;
+	sa.bInheritHandle = FALSE;
+
+	for (int attempt = 0; attempt < kMaxDirCreateAttempts; ++attempt) {
+		auto tokenRes = randomHexToken();
+		if (!tokenRes) {
+			return util::Result<std::filesystem::path, std::string>::err(tokenRes.error());
+		}
+		const std::filesystem::path candidate = parentRoot / (std::string{prefix} + tokenRes.value());
+		const std::wstring candidateWide = candidate.wstring();
+		if (CreateDirectoryW(candidateWide.c_str(), &sa) != FALSE) {
+			return util::Result<std::filesystem::path, std::string>::ok(candidate);
+		}
+		const DWORD err = GetLastError();
+		if (err == ERROR_ALREADY_EXISTS) {
+			continue;
+		}
+		return util::Result<std::filesystem::path, std::string>::err("failed to create restricted staging directory '" +
+		    candidate.string() + "' (Win32 error " + std::to_string(err) + ")");
+	}
+
+	return util::Result<std::filesystem::path, std::string>::err(
+	    "failed to create unique restricted staging directory after repeated collisions");
 }
-)ps1";
+
+class ElevatedStatusPipeServer {
+  public:
+	ElevatedStatusPipeServer() = default;
+
+	~ElevatedStatusPipeServer() {
+		(void)stopAndCollect();
+	}
+
+	ElevatedStatusPipeServer(const ElevatedStatusPipeServer&) = delete;
+	ElevatedStatusPipeServer& operator=(const ElevatedStatusPipeServer&) = delete;
+	ElevatedStatusPipeServer(ElevatedStatusPipeServer&&) = delete;
+	ElevatedStatusPipeServer& operator=(ElevatedStatusPipeServer&&) = delete;
+
+	[[nodiscard]] util::Result<void, std::string> start() {
+		auto tokenRes = randomHexToken();
+		if (!tokenRes) {
+			return util::Result<void, std::string>::err(tokenRes.error());
+		}
+		pipeToken = std::move(tokenRes).value();
+		const std::wstring pipeName = utf8ToWide(R"(\\.\pipe\rightstamp-elev-)" + pipeToken);
+
+		pipeHandle.reset(CreateNamedPipeW(pipeName.c_str(),
+		    PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+		    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1U, 0U,
+		    static_cast<DWORD>(kMaxStatusPipeBytes), 0U, nullptr));
+		if (!pipeHandle.isValid()) {
+			return util::Result<void, std::string>::err(
+			    "failed to create status named pipe (Win32 error " + std::to_string(GetLastError()) + ")");
+		}
+
+		stopEvent.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+		if (!stopEvent.isValid()) {
+			return util::Result<void, std::string>::err(
+			    "failed to create pipe stop event (Win32 error " + std::to_string(GetLastError()) + ")");
+		}
+
+		ovEvent.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+		if (!ovEvent.isValid()) {
+			return util::Result<void, std::string>::err(
+			    "failed to create pipe I/O event (Win32 error " + std::to_string(GetLastError()) + ")");
+		}
+
+		readerThread = std::thread([this]() { readLoop(); });
+		return util::Result<void, std::string>::ok();
+	}
+
+	[[nodiscard]] const std::string& token() const noexcept {
+		return pipeToken;
+	}
+
+	[[nodiscard]] std::string stopAndCollect() {
+		if (stopEvent.isValid()) {
+			(void)SetEvent(stopEvent.get());
+		}
+		if (readerThread.joinable()) {
+			readerThread.join();
+		}
+		pipeHandle.reset();
+		ovEvent.reset();
+		stopEvent.reset();
+		return trimWhitespace(received);
+	}
+
+  private:
+	bool waitForOverlapped(OVERLAPPED& ov, DWORD& transferred) {
+		std::array<HANDLE, 2> waits{stopEvent.get(), ovEvent.get()};
+		const DWORD waitRes = WaitForMultipleObjects(static_cast<DWORD>(waits.size()), waits.data(), FALSE, INFINITE);
+		if (waitRes == WAIT_OBJECT_0) {
+			(void)CancelIoEx(pipeHandle.get(), &ov);
+			(void)GetOverlappedResult(pipeHandle.get(), &ov, &transferred, TRUE);
+			return false;
+		}
+		if (waitRes != WAIT_OBJECT_0 + 1U) {
+			return false;
+		}
+		return GetOverlappedResult(pipeHandle.get(), &ov, &transferred, FALSE) != FALSE;
+	}
+
+	bool waitForClientConnect() {
+		OVERLAPPED connectOv{};
+		connectOv.hEvent = ovEvent.get();
+		(void)ResetEvent(ovEvent.get());
+		if (ConnectNamedPipe(pipeHandle.get(), &connectOv) != FALSE) {
+			return true;
+		}
+		const DWORD err = GetLastError();
+		if (err == ERROR_PIPE_CONNECTED) {
+			return true;
+		}
+		if (err != ERROR_IO_PENDING) {
+			return false;
+		}
+		DWORD dummy = 0U;
+		return waitForOverlapped(connectOv, dummy);
+	}
+
+	void readLoop() {
+		if (!waitForClientConnect()) {
+			return;
+		}
+
+		std::array<char, 4096U> chunk{};
+		while (received.size() < kMaxStatusPipeBytes) {
+			OVERLAPPED readOv{};
+			readOv.hEvent = ovEvent.get();
+			(void)ResetEvent(ovEvent.get());
+
+			const std::size_t remaining = kMaxStatusPipeBytes - received.size();
+			const auto toRead = static_cast<DWORD>(std::min(remaining, chunk.size()));
+			DWORD bytesRead = 0U;
+			const BOOL ok = ReadFile(pipeHandle.get(), chunk.data(), toRead, &bytesRead, &readOv);
+			if (ok == FALSE) {
+				if (GetLastError() != ERROR_IO_PENDING || !waitForOverlapped(readOv, bytesRead)) {
+					break;
+				}
+			}
+			if (bytesRead == 0U) {
+				break;
+			}
+			received.append(chunk.data(), static_cast<std::size_t>(bytesRead));
+		}
+	}
+
+	std::string pipeToken;
+	std::string received;
+	HandleGuard pipeHandle;
+	HandleGuard stopEvent;
+	HandleGuard ovEvent;
+	std::thread readerThread;
+};
+
+void sendElevatedStatusMessage(std::string_view token, std::string_view message) {
+	if (!detail::isValidStatusPipeToken(token) || message.empty()) {
+		return;
+	}
+	const std::wstring pipeName = utf8ToWide(R"(\\.\pipe\rightstamp-elev-)" + std::string{token});
+	const HandleGuard client{CreateFileW(pipeName.c_str(), GENERIC_WRITE, 0U, nullptr, OPEN_EXISTING,
+	    SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr)};
+	if (!client.isValid()) {
+		return;
+	}
+	const std::size_t toSend = std::min(message.size(), kMaxStatusPipeBytes);
+	DWORD written = 0U;
+	(void)WriteFile(client.get(), message.data(), static_cast<DWORD>(toSend), &written, nullptr);
+}
+
+void removeBinDirFromWindowsRegistryPath(const std::filesystem::path& binDir, InstallScope scope) {
+	const HKEY rootKey = (scope == InstallScope::System) ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER;
+	const wchar_t* subKey = (scope == InstallScope::System)
+	    ? L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
+	    : L"Environment";
+
+	HKEY rawKey = nullptr;
+	if (RegOpenKeyExW(rootKey, subKey, 0U, KEY_QUERY_VALUE | KEY_SET_VALUE, &rawKey) != ERROR_SUCCESS ||
+	    rawKey == nullptr) {
+		return;
+	}
+	const RegKeyGuard keyGuard{rawKey};
+
+	DWORD valueType = 0U;
+	DWORD byteSize = 0U;
+	if (RegQueryValueExW(keyGuard.get(), L"Path", nullptr, &valueType, nullptr, &byteSize) != ERROR_SUCCESS) {
+		return;
+	}
+	if ((valueType != REG_SZ && valueType != REG_EXPAND_SZ) || byteSize < sizeof(wchar_t)) {
+		return;
+	}
+
+	std::vector<BYTE> buffer(static_cast<std::size_t>(byteSize), 0U);
+	if (RegQueryValueExW(keyGuard.get(), L"Path", nullptr, &valueType, buffer.data(), &byteSize) != ERROR_SUCCESS) {
+		return;
+	}
+
+	const std::size_t wcharCount = static_cast<std::size_t>(byteSize) / sizeof(wchar_t);
+	std::wstring currentWide(wcharCount, L'\0');
+	std::memcpy(currentWide.data(), buffer.data(), wcharCount * sizeof(wchar_t));
+	while (!currentWide.empty() && currentWide.back() == L'\0') {
+		currentWide.pop_back();
+	}
+
+	const auto updatedUtf8 = detail::removeWindowsPathEntry(wideToUtf8(currentWide), binDir.string());
+	if (!updatedUtf8.has_value()) {
+		return;
+	}
+
+	std::wstring updatedWide = utf8ToWide(*updatedUtf8);
+	updatedWide.push_back(L'\0');
+	const std::size_t writeBytes = updatedWide.size() * sizeof(wchar_t);
+	std::vector<BYTE> outBuffer(writeBytes, 0U);
+	std::memcpy(outBuffer.data(), updatedWide.data(), writeBytes);
+
+	if (RegSetValueExW(keyGuard.get(), L"Path", 0U, valueType, outBuffer.data(), static_cast<DWORD>(writeBytes)) ==
+	    ERROR_SUCCESS) {
+		DWORD_PTR broadcastResult = 0U;
+		const wchar_t* envName = L"Environment";
+		(void)SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0U, std::bit_cast<LPARAM>(envName),
+		    SMTO_ABORTIFHUNG, 2000U, &broadcastResult);
+	}
+}
+
+void waitForProcessExit(std::uint32_t pid) noexcept {
+	if (pid == 0U) {
+		return;
+	}
+	const HandleGuard proc{OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid))};
+	if (proc.isValid()) {
+		(void)WaitForSingleObject(proc.get(), 15000U);
+	}
+}
+
+void scheduleWindowsHelperCleanup(const std::filesystem::path& helperExe) {
+	const std::filesystem::path helperDir = helperExe.parent_path();
+	const std::string dirName = helperDir.filename().string();
+	if (!dirName.starts_with("rightstamp-uninstall-")) {
+		return;
+	}
+	if (isRunningAsWindowsAdmin()) {
+		(void)MoveFileExW(helperExe.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+		(void)MoveFileExW(helperDir.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+	}
+
+	const std::string cleanupCmd = "Wait-Process -Id " + std::to_string(GetCurrentProcessId()) +
+	    " -Timeout 10 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 150; "
+	    "Remove-Item -LiteralPath $env:RIGHTSTAMP_CLEANUP_FILE -Force -ErrorAction SilentlyContinue; "
+	    "if (Test-Path -LiteralPath $env:RIGHTSTAMP_CLEANUP_DIR) { "
+	    "  $rem = @(Get-ChildItem -LiteralPath $env:RIGHTSTAMP_CLEANUP_DIR -Force -ErrorAction SilentlyContinue); "
+	    "  if ($rem.Count -eq 0) "
+	    "  { Remove-Item -LiteralPath $env:RIGHTSTAMP_CLEANUP_DIR -Force -ErrorAction SilentlyContinue } "
+	    "}";
+	util::ProcessRequest cleanupReq;
+	cleanupReq.args = {resolvePowerShellExecutable().string(), "-NoProfile", "-NonInteractive", "-WindowStyle",
+	    "Hidden", "-Command", cleanupCmd};
+	cleanupReq.envOverrides.emplace_back("RIGHTSTAMP_CLEANUP_FILE", helperExe.string());
+	cleanupReq.envOverrides.emplace_back("RIGHTSTAMP_CLEANUP_DIR", helperDir.string());
+	(void)util::spawnDetachedProcess(cleanupReq);
+}
 #endif
 
 class HostSystemOps final : public SelfSystemOps {
   public:
+	explicit HostSystemOps(std::optional<std::uint32_t> initialParentPid = std::nullopt,
+	    cli::Verbosity initialVerbosity = cli::Verbosity::Normal, bool initialElevatedWorker = false)
+	    : parentPid(initialParentPid), verbosity(initialVerbosity), elevatedWorker(initialElevatedWorker) {}
+
 	util::Result<std::string, std::string> resolveLatestStableVersion(std::string_view repo) override {
 		std::string token = readEnvString("GITHUB_TOKEN");
 		if (token.empty()) {
@@ -394,6 +799,7 @@ class HostSystemOps final : public SelfSystemOps {
 			util::ProcessRequest req;
 			req.args = {
 			    curlCmd, "-fsSL", "-H", "Authorization: Bearer " + token, "-H", "User-Agent: Rightstamp", apiUrl};
+			applyStagingTempEnv(req);
 			auto res = util::runProcess(req);
 			if (res.hasValue() && res.value().exitCode == 0) {
 				if (auto tag = parseLatestTagFromGitHubApiJson(res.value().stdoutData); tag.has_value()) {
@@ -411,6 +817,7 @@ class HostSystemOps final : public SelfSystemOps {
 			    "/dev/null",
 #endif
 			    "-w", "%{url_effective}", redirectUrl};
+			applyStagingTempEnv(req);
 			auto res = util::runProcess(req);
 			if (res.hasValue() && res.value().exitCode == 0) {
 				if (auto tag = parseLatestTagFromRedirectUrl(res.value().stdoutData); tag.has_value()) {
@@ -422,6 +829,7 @@ class HostSystemOps final : public SelfSystemOps {
 		{
 			util::ProcessRequest req;
 			req.args = {curlCmd, "-fsSL", "-H", "User-Agent: Rightstamp", apiUrl};
+			applyStagingTempEnv(req);
 			auto res = util::runProcess(req);
 			if (res.hasValue() && res.value().exitCode == 0) {
 				if (auto tag = parseLatestTagFromGitHubApiJson(res.value().stdoutData); tag.has_value()) {
@@ -447,6 +855,7 @@ class HostSystemOps final : public SelfSystemOps {
 			if (!token.empty()) {
 				req.envOverrides.emplace_back("RIGHTSTAMP_GH_TOKEN", token);
 			}
+			applyStagingTempEnv(req);
 			auto res = util::runProcess(req);
 			if (res.hasValue() && res.value().exitCode == 0) {
 				const std::string rawTag = trimWhitespace(res.value().stdoutData);
@@ -467,6 +876,7 @@ class HostSystemOps final : public SelfSystemOps {
 #ifdef _WIN32
 		util::ProcessRequest curlReq;
 		curlReq.args = {"curl.exe", "-fsSL", "--retry", "3", "-o", destination.string(), std::string { url }};
+		applyStagingTempEnv(curlReq);
 		auto curlRes = util::runProcess(curlReq);
 		if (curlRes.hasValue() && curlRes.value().exitCode == 0) {
 			return util::Result<void, std::string>::ok();
@@ -481,6 +891,7 @@ class HostSystemOps final : public SelfSystemOps {
 		              }};
 		psReq.envOverrides.emplace_back("RIGHTSTAMP_URL", std::string{url});
 		psReq.envOverrides.emplace_back("RIGHTSTAMP_OUT", destination.string());
+		applyStagingTempEnv(psReq);
 		auto psRes = util::runProcess(psReq);
 		if (!psRes.hasValue()) {
 			return util::Result<void, std::string>::err(psRes.error());
@@ -520,6 +931,7 @@ class HostSystemOps final : public SelfSystemOps {
 		    "Expand-Archive -LiteralPath $env:RIGHTSTAMP_ZIP -DestinationPath $env:RIGHTSTAMP_DST -Force"};
 		psReq.envOverrides.emplace_back("RIGHTSTAMP_ZIP", archivePath.string());
 		psReq.envOverrides.emplace_back("RIGHTSTAMP_DST", extractDir.string());
+		applyStagingTempEnv(psReq);
 		auto res = util::runProcess(psReq);
 		if (!res.hasValue()) {
 			return util::Result<std::filesystem::path, std::string>::err(res.error());
@@ -550,68 +962,73 @@ class HostSystemOps final : public SelfSystemOps {
 		return util::Result<std::filesystem::path, std::string>::ok(extracted);
 	}
 
+	std::optional<util::Result<void, std::string>> tryRunElevatedUpdate(std::string_view targetVersion,
+	    const InstallReceipt& receipt, const std::filesystem::path& currentExePath,
+	    cli::Verbosity requestedVerbosity) override {
 #ifdef _WIN32
-	static util::Result<void, std::string> replaceBinaryWindowsElevated(const std::filesystem::path& newBinaryPath,
-	    const std::filesystem::path& targetExe, const InstallReceipt& receipt, std::string_view receiptToml) {
-		auto tempDirRes = createTempDirectory("rightstamp-elev-");
-		if (!tempDirRes) {
-			return util::Result<void, std::string>::err(tempDirRes.error());
+		if (receipt.scope != InstallScope::System || isRunningAsWindowsAdmin() || elevatedWorker) {
+			return std::nullopt;
 		}
-		const TempDirGuard tempGuard{std::move(tempDirRes).value()};
-		const std::filesystem::path scriptPath = tempGuard.path() / "update.ps1";
-		const std::filesystem::path receiptSrc = tempGuard.path() / "install.toml";
-		const std::filesystem::path statusPath = tempGuard.path() / "status.txt";
-
-		if (auto res = writeTextFile(scriptPath, kWindowsElevatedUpdateScript); !res) {
-			return res;
+		ElevatedStatusPipeServer pipe;
+		if (auto pipeRes = pipe.start(); !pipeRes) {
+			return util::Result<void, std::string>::err(pipeRes.error());
 		}
-		if (auto res = writeTextFile(receiptSrc, receiptToml); !res) {
-			return res;
-		}
-
-		const std::vector<std::string> args = {
-		    "-NoProfile",
-		    "-NonInteractive",
-		    "-ExecutionPolicy",
-		    "Bypass",
-		    "-File",
-		    scriptPath.string(),
-		    "-ParentPid",
-		    std::to_string(GetCurrentProcessId()),
-		    "-SourceExe",
-		    newBinaryPath.string(),
-		    "-TargetExe",
-		    targetExe.string(),
-		    "-ReceiptSource",
-		    receiptSrc.string(),
-		    "-ReceiptTarget",
-		    receipt.receiptPath.string(),
-		    "-StatusFile",
-		    statusPath.string(),
-		};
-
-		auto elevRes = util::runElevatedWindowsProcess(resolvePowerShellExecutable(), args, true);
+		const std::vector<std::string> args = detail::buildWindowsElevatedUpdateArgs(
+		    targetVersion, static_cast<std::uint32_t>(GetCurrentProcessId()), pipe.token(), requestedVerbosity);
+		auto elevRes = util::runElevatedWindowsProcess(currentExePath, args, true);
+		const std::string statusText = pipe.stopAndCollect();
 		if (!elevRes) {
 			return util::Result<void, std::string>::err(elevRes.error());
 		}
-		if (auto statusRes = readTextFile(statusPath); statusRes.hasValue()) {
-			const std::string statusText = trimWhitespace(statusRes.value());
-			if (statusText.starts_with("ERR:")) {
-				return util::Result<void, std::string>::err(statusText.substr(4));
-			}
-			if (statusText == "OK") {
-				return util::Result<void, std::string>::ok();
-			}
-		}
 		if (elevRes.value() != 0) {
+			if (!statusText.empty()) {
+				return util::Result<void, std::string>::err(statusText);
+			}
 			return util::Result<void, std::string>::err(
-			    "elevated update helper exited with code " + std::to_string(elevRes.value()));
+			    "elevated update exited with code " + std::to_string(elevRes.value()));
 		}
 		return util::Result<void, std::string>::ok();
+#else
+		(void)targetVersion;
+		(void)receipt;
+		(void)currentExePath;
+		(void)requestedVerbosity;
+		return std::nullopt;
+#endif
 	}
 
-	static util::Result<void, std::string> replaceBinaryWindowsDirect(const std::filesystem::path& newBinaryPath,
+	util::Result<std::filesystem::path, std::string> createUpdateStagingDir(const InstallReceipt& receipt) override {
+#ifdef _WIN32
+		if (receipt.scope == InstallScope::System || isRunningAsWindowsAdmin()) {
+			const std::filesystem::path stagingParent = !receipt.appDir.empty() ? receipt.appDir : receipt.binDir;
+			auto dirRes = createWindowsAdminOnlyDirectory(stagingParent, ".staging-");
+			if (dirRes.hasValue()) {
+				adminStagingDir = dirRes.value();
+			}
+			return dirRes;
+		}
+#else
+		(void)receipt;
+#endif
+		return detail::createPrivateTempDirectory("rightstamp-update-");
+	}
+
+#ifdef _WIN32
+	util::Result<void, std::string> replaceBinaryWindowsDirect(const std::filesystem::path& newBinaryPath,
 	    const std::filesystem::path& targetExe, const InstallReceipt& receipt, std::string_view receiptToml) {
+		if (detail::isSymlinkOrReparsePoint(targetExe.parent_path())) {
+			return util::Result<void, std::string>::err(
+			    "refusing to update through symbolic link directory '" + targetExe.parent_path().string() + "'");
+		}
+		if (detail::isSymlinkOrReparsePoint(targetExe)) {
+			return util::Result<void, std::string>::err(
+			    "refusing to replace symbolic link executable '" + targetExe.string() + "'");
+		}
+		if (!receipt.receiptPath.empty() && detail::isSymlinkOrReparsePoint(receipt.receiptPath)) {
+			return util::Result<void, std::string>::err(
+			    "refusing to write receipt through symbolic link '" + receipt.receiptPath.string() + "'");
+		}
+
 		std::error_code ec;
 		std::filesystem::create_directories(targetExe.parent_path(), ec);
 		if (ec) {
@@ -620,10 +1037,18 @@ class HostSystemOps final : public SelfSystemOps {
 		}
 
 		const std::filesystem::path oldExe = targetExe.wstring() + L".old";
+		if (detail::isSymlinkOrReparsePoint(oldExe)) {
+			return util::Result<void, std::string>::err(
+			    "refusing to overwrite symbolic link '" + oldExe.string() + "'");
+		}
 		std::filesystem::remove(oldExe, ec);
 		ec.clear();
 
 		const std::filesystem::path stagedExe = targetExe.wstring() + L".new";
+		if (detail::isSymlinkOrReparsePoint(stagedExe)) {
+			return util::Result<void, std::string>::err(
+			    "refusing to stage update over symbolic link '" + stagedExe.string() + "'");
+		}
 		std::filesystem::copy_file(newBinaryPath, stagedExe, std::filesystem::copy_options::overwrite_existing, ec);
 		if (ec) {
 			return util::Result<void, std::string>::err("failed to stage updated binary: " + ec.message());
@@ -650,8 +1075,18 @@ class HostSystemOps final : public SelfSystemOps {
 			(void)writeTextFile(receipt.receiptPath, receiptToml);
 		}
 
-		const std::string cleanupCmd = "Wait-Process -Id " + std::to_string(GetCurrentProcessId()) +
-		    " -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 150; "
+		if (isRunningAsWindowsAdmin()) {
+			(void)MoveFileExW(oldExe.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+		}
+
+		std::string waitSegment = "Wait-Process -Id " + std::to_string(GetCurrentProcessId()) +
+		    " -Timeout 10 -ErrorAction SilentlyContinue; ";
+		if (parentPid.has_value()) {
+			waitSegment +=
+			    "Wait-Process -Id " + std::to_string(*parentPid) + " -Timeout 10 -ErrorAction SilentlyContinue; ";
+		}
+		const std::string cleanupCmd = waitSegment +
+		    "Start-Sleep -Milliseconds 150; "
 		    "Remove-Item -LiteralPath $env:RIGHTSTAMP_OLD_EXE -Force -ErrorAction SilentlyContinue";
 		util::ProcessRequest cleanupReq;
 		cleanupReq.args = {resolvePowerShellExecutable().string(), "-NoProfile", "-NonInteractive", "-WindowStyle",
@@ -663,51 +1098,18 @@ class HostSystemOps final : public SelfSystemOps {
 #else
 	static util::Result<void, std::string> replaceBinaryUnixSudo(const std::filesystem::path& newBinaryPath,
 	    const std::filesystem::path& targetExe, const InstallReceipt& receipt, std::string_view receiptToml) {
-		auto tempDirRes = createTempDirectory("rightstamp-sudo-");
-		if (!tempDirRes) {
-			return util::Result<void, std::string>::err(tempDirRes.error());
+		auto expectedShaRes = util::sha256FileHex(newBinaryPath);
+		if (!expectedShaRes) {
+			return util::Result<void, std::string>::err(std::move(expectedShaRes).error());
 		}
-		const TempDirGuard tempGuard{std::move(tempDirRes).value()};
-		const std::filesystem::path receiptSrc = tempGuard.path() / "install.toml";
-		if (auto res = writeTextFile(receiptSrc, receiptToml); !res) {
-			return res;
-		}
-
-		constexpr std::string_view kSudoUpdateCmd =
-		    "set -eu; "
-		    "src=\"$1\"; dst=\"$2\"; symlink=\"$3\"; rsrc=\"$4\"; rdst=\"$5\"; is_mac=\"$6\"; "
-		    "mkdir -p \"$(dirname \"$dst\")\"; "
-		    "tmp=\"${dst}.new.$$\"; "
-		    "cp \"$src\" \"$tmp\"; chmod 0755 \"$tmp\"; "
-		    "if [ \"$is_mac\" = \"1\" ] && command -v xattr >/dev/null 2>&1; then "
-		    "  xattr -d com.apple.quarantine \"$tmp\" 2>/dev/null || true; "
-		    "fi; "
-		    "mv -f \"$tmp\" \"$dst\"; "
-		    "if [ -n \"$symlink\" ]; then "
-		    "  mkdir -p \"$(dirname \"$symlink\")\"; ln -sf \"$dst\" \"$symlink\"; "
-		    "fi; "
-		    "if [ -n \"$rdst\" ]; then "
-		    "  mkdir -p \"$(dirname \"$rdst\")\"; cp \"$rsrc\" \"$rdst\"; "
-		    "fi";
-
-		util::ProcessRequest sudoReq;
-		sudoReq.args = {
-		    "sudo",
-		    "sh",
-		    "-c",
-		    std::string{kSudoUpdateCmd},
-		    "rightstamp-update",
-		    newBinaryPath.string(),
-		    targetExe.string(),
-		    receipt.symlinkPath.has_value() ? receipt.symlinkPath->string() : std::string{},
-		    receiptSrc.string(),
-		    receipt.receiptPath.string(),
 #ifdef __APPLE__
-		    "1",
+		constexpr bool isMacOs = true;
 #else
-		    "0",
+		constexpr bool isMacOs = false;
 #endif
-		};
+		util::ProcessRequest sudoReq;
+		sudoReq.args = detail::buildUnixSudoUpdateArgs(
+		    newBinaryPath, targetExe, receipt, receiptToml, expectedShaRes.value(), isMacOs);
 		auto res = util::runInteractiveProcess(sudoReq);
 		if (!res) {
 			return util::Result<void, std::string>::err(
@@ -722,6 +1124,19 @@ class HostSystemOps final : public SelfSystemOps {
 
 	static util::Result<void, std::string> replaceBinaryUnixDirect(const std::filesystem::path& newBinaryPath,
 	    const std::filesystem::path& targetExe, const InstallReceipt& receipt, std::string_view receiptToml) {
+		if (detail::isSymlinkOrReparsePoint(targetExe.parent_path())) {
+			return util::Result<void, std::string>::err(
+			    "refusing to update through symbolic link directory '" + targetExe.parent_path().string() + "'");
+		}
+		if (detail::isSymlinkOrReparsePoint(targetExe)) {
+			return util::Result<void, std::string>::err(
+			    "refusing to replace symbolic link executable '" + targetExe.string() + "'");
+		}
+		if (!receipt.receiptPath.empty() && detail::isSymlinkOrReparsePoint(receipt.receiptPath)) {
+			return util::Result<void, std::string>::err(
+			    "refusing to write receipt through symbolic link '" + receipt.receiptPath.string() + "'");
+		}
+
 		std::error_code ec;
 		std::filesystem::create_directories(targetExe.parent_path(), ec);
 		if (ec) {
@@ -729,7 +1144,11 @@ class HostSystemOps final : public SelfSystemOps {
 			    "failed to create install directory '" + targetExe.parent_path().string() + "': " + ec.message());
 		}
 
-		const std::filesystem::path stagedExe = targetExe.string() + ".new." + randomHexSuffix();
+		auto tokenRes = randomHexToken();
+		if (!tokenRes) {
+			return util::Result<void, std::string>::err(tokenRes.error());
+		}
+		const std::filesystem::path stagedExe = targetExe.string() + ".new." + tokenRes.value();
 		std::filesystem::copy_file(newBinaryPath, stagedExe, std::filesystem::copy_options::overwrite_existing, ec);
 		if (ec) {
 			return util::Result<void, std::string>::err("failed to stage updated binary: " + ec.message());
@@ -755,11 +1174,33 @@ class HostSystemOps final : public SelfSystemOps {
 		}
 
 		if (receipt.symlinkPath.has_value() && !receipt.symlinkPath->empty()) {
-			std::filesystem::create_directories(receipt.symlinkPath->parent_path(), ec);
-			if (!ec) {
-				std::filesystem::remove(*receipt.symlinkPath, ec);
+			const std::filesystem::path symlinkDir = receipt.symlinkPath->parent_path();
+			if (detail::isSymlinkOrReparsePoint(symlinkDir)) {
+				return util::Result<void, std::string>::err(
+				    "refusing to manage symlink inside symbolic link directory '" + symlinkDir.string() + "'");
+			}
+			std::filesystem::create_directories(symlinkDir, ec);
+			if (ec) {
+				return util::Result<void, std::string>::err(
+				    "failed to create symlink directory '" + symlinkDir.string() + "': " + ec.message());
+			}
+			const auto status = std::filesystem::symlink_status(*receipt.symlinkPath, ec);
+			if (!ec && status.type() != std::filesystem::file_type::not_found) {
+				if (status.type() != std::filesystem::file_type::symlink) {
+					return util::Result<void, std::string>::err(
+					    "refusing to overwrite non-symlink at '" + receipt.symlinkPath->string() + "'");
+				}
+				if (!symlinkPointsToTarget(*receipt.symlinkPath, targetExe)) {
+					return util::Result<void, std::string>::err(
+					    "refusing to overwrite symlink pointing elsewhere at '" + receipt.symlinkPath->string() + "'");
+				}
+			} else {
 				ec.clear();
 				std::filesystem::create_symlink(targetExe, *receipt.symlinkPath, ec);
+				if (ec) {
+					return util::Result<void, std::string>::err(
+					    "failed to create symlink '" + receipt.symlinkPath->string() + "': " + ec.message());
+				}
 			}
 		}
 
@@ -772,16 +1213,20 @@ class HostSystemOps final : public SelfSystemOps {
 
 	util::Result<void, std::string> replaceBinary(const std::filesystem::path& newBinaryPath,
 	    const InstallReceipt& receipt, const std::filesystem::path& currentExePath) override {
-		const std::filesystem::path targetExe =
-		    receipt.binDir.empty() ? currentExePath : (receipt.binDir / std::string{executableFileName()});
+		if (auto err = validateInstallReceipt(receipt, currentExePath, currentPathEnvironment()); err.has_value()) {
+			return util::Result<void, std::string>::err("invalid install receipt: " + *err);
+		}
+		const std::filesystem::path targetExe = receipt.binDir / std::string{executableFileName()};
 		const std::string receiptToml = serializeInstallReceipt(receipt);
 
 #ifdef _WIN32
 		if (receipt.scope == InstallScope::System && !isRunningAsWindowsAdmin()) {
-			return replaceBinaryWindowsElevated(newBinaryPath, targetExe, receipt, receiptToml);
+			return util::Result<void, std::string>::err(
+			    "system-wide update on Windows requires an elevated worker process");
 		}
 		return replaceBinaryWindowsDirect(newBinaryPath, targetExe, receipt, receiptToml);
 #else
+		const std::filesystem::path targetExe = receipt.binDir / std::string{executableFileName()};
 		if (receipt.scope == InstallScope::System && ::geteuid() != 0) {
 			return replaceBinaryUnixSudo(newBinaryPath, targetExe, receipt, receiptToml);
 		}
@@ -792,35 +1237,8 @@ class HostSystemOps final : public SelfSystemOps {
 #ifndef _WIN32
 	static util::Result<void, std::string> removeInstallationUnixSudo(
 	    const InstallReceipt& receipt, const std::filesystem::path& targetExe) {
-		constexpr std::string_view kSudoUninstallCmd =
-		    "set -eu; "
-		    "symlink=\"$1\"; bin=\"$2\"; appdir=\"$3\"; receipt=\"$4\"; is_custom=\"$5\"; "
-		    "if [ -n \"$symlink\" ] && [ -L \"$symlink\" ]; then rm -f \"$symlink\"; fi; "
-		    "if [ \"$is_custom\" = \"1\" ]; then "
-		    "  rm -f \"$bin\"; "
-		    "  if [ -n \"$receipt\" ]; then rm -f \"$receipt\"; fi; "
-		    "else "
-		    "  if [ -n \"$appdir\" ] && [ -d \"$appdir\" ]; then "
-		    "    rm -rf \"$appdir\"; "
-		    "    rmdir \"$(dirname \"$appdir\")\" 2>/dev/null || true; "
-		    "  elif [ -f \"$bin\" ]; then "
-		    "    rm -f \"$bin\"; "
-		    "  fi; "
-		    "fi";
-
 		util::ProcessRequest sudoReq;
-		sudoReq.args = {
-		    "sudo",
-		    "sh",
-		    "-c",
-		    std::string{kSudoUninstallCmd},
-		    "rightstamp-uninstall",
-		    receipt.symlinkPath.has_value() ? receipt.symlinkPath->string() : std::string{},
-		    targetExe.string(),
-		    receipt.appDir.string(),
-		    receipt.receiptPath.string(),
-		    receipt.scope == InstallScope::Custom ? "1" : "0",
-		};
+		sudoReq.args = detail::buildUnixSudoUninstallArgs(receipt, targetExe);
 		auto res = util::runInteractiveProcess(sudoReq);
 		if (!res) {
 			return util::Result<void, std::string>::err(
@@ -832,129 +1250,86 @@ class HostSystemOps final : public SelfSystemOps {
 		}
 		return util::Result<void, std::string>::ok();
 	}
-
-	static util::Result<void, std::string> removeInstallationUnixDirect(
-	    const InstallReceipt& receipt, const std::filesystem::path& targetExe) {
-		std::error_code ec;
-		if (receipt.symlinkPath.has_value() && !receipt.symlinkPath->empty()) {
-			if (std::filesystem::is_symlink(*receipt.symlinkPath, ec) && !ec) {
-				std::filesystem::remove(*receipt.symlinkPath, ec);
-				if (ec) {
-					return util::Result<void, std::string>::err(
-					    "failed to remove symlink '" + receipt.symlinkPath->string() + "': " + ec.message());
-				}
-			}
-			ec.clear();
-		}
-
-		if (receipt.scope == InstallScope::Custom) {
-			std::filesystem::remove(targetExe, ec);
-			if (ec) {
-				return util::Result<void, std::string>::err(
-				    "failed to remove binary '" + targetExe.string() + "': " + ec.message());
-			}
-			if (!receipt.receiptPath.empty()) {
-				std::filesystem::remove(receipt.receiptPath, ec);
-			}
-			return util::Result<void, std::string>::ok();
-		}
-
-		if (!receipt.appDir.empty() && std::filesystem::exists(receipt.appDir, ec) && !ec) {
-			std::filesystem::remove_all(receipt.appDir, ec);
-			if (ec) {
-				return util::Result<void, std::string>::err(
-				    "failed to remove installation directory '" + receipt.appDir.string() + "': " + ec.message());
-			}
-			const std::filesystem::path vendorParent = receipt.appDir.parent_path();
-			if (!vendorParent.empty() && std::filesystem::is_empty(vendorParent, ec) && !ec) {
-				std::filesystem::remove(vendorParent, ec);
-			}
-			return util::Result<void, std::string>::ok();
-		}
-
-		std::filesystem::remove(targetExe, ec);
-		if (ec) {
-			return util::Result<void, std::string>::err(
-			    "failed to remove binary '" + targetExe.string() + "': " + ec.message());
-		}
-		return util::Result<void, std::string>::ok();
-	}
 #endif
 
 	util::Result<void, std::string> removeInstallation(
 	    const InstallReceipt& receipt, const std::filesystem::path& currentExePath) override {
-		const std::filesystem::path targetExe =
-		    receipt.binDir.empty() ? currentExePath : (receipt.binDir / std::string{executableFileName()});
-
+		if (auto err = validateInstallReceipt(receipt, currentExePath, currentPathEnvironment()); err.has_value()) {
+			return util::Result<void, std::string>::err("invalid install receipt: " + *err);
+		}
 #ifdef _WIN32
-		std::error_code ec;
-		const std::filesystem::path tempBase = std::filesystem::temp_directory_path(ec);
-		if (ec) {
-			return util::Result<void, std::string>::err("failed to locate temporary directory: " + ec.message());
-		}
-		const std::filesystem::path scriptPath = tempBase / ("rightstamp-uninstall-" + randomHexSuffix() + ".ps1");
-		if (auto writeRes = writeTextFile(scriptPath, kWindowsUninstallScript); !writeRes) {
-			return writeRes;
-		}
-
-		const std::filesystem::path vendorDir = (!receipt.appDir.empty() && receipt.scope != InstallScope::Custom)
-		    ? receipt.appDir.parent_path()
-		    : std::filesystem::path{};
-		const std::string regScope = (receipt.scope == InstallScope::System) ? "Machine" : "User";
-
-		const std::vector<std::string> psArgs = {
-		    "-NoProfile",
-		    "-NonInteractive",
-		    "-ExecutionPolicy",
-		    "Bypass",
-		    "-WindowStyle",
-		    "Hidden",
-		    "-File",
-		    scriptPath.string(),
-		    "-ParentPid",
-		    std::to_string(GetCurrentProcessId()),
-		    "-AppDir",
-		    receipt.appDir.string(),
-		    "-VendorDir",
-		    vendorDir.string(),
-		    "-ExePath",
-		    targetExe.string(),
-		    "-ReceiptPath",
-		    receipt.receiptPath.string(),
-		    "-BinDir",
-		    receipt.binDir.string(),
-		    "-RegScope",
-		    regScope,
-		    "-IsCustom",
-		    receipt.scope == InstallScope::Custom ? "1" : "0",
-		    "-ModifyPath",
-		    receipt.modifyPath ? "1" : "0",
-		};
-
-		const std::filesystem::path psExe = resolvePowerShellExecutable();
 		if (receipt.scope == InstallScope::System && !isRunningAsWindowsAdmin()) {
-			auto elevRes = util::runElevatedWindowsProcess(psExe, psArgs, false);
+			ElevatedStatusPipeServer pipe;
+			if (auto pipeRes = pipe.start(); !pipeRes) {
+				return util::Result<void, std::string>::err(pipeRes.error());
+			}
+			const std::vector<std::string> args = detail::buildWindowsElevatedUninstallArgs(
+			    static_cast<std::uint32_t>(GetCurrentProcessId()), pipe.token(), verbosity);
+			auto elevRes = util::runElevatedWindowsProcess(currentExePath, args, true);
+			const std::string statusText = pipe.stopAndCollect();
 			if (!elevRes) {
-				std::filesystem::remove(scriptPath, ec);
 				return util::Result<void, std::string>::err(elevRes.error());
+			}
+			if (elevRes.value() != 0) {
+				if (!statusText.empty()) {
+					return util::Result<void, std::string>::err(statusText);
+				}
+				return util::Result<void, std::string>::err(
+				    "elevated uninstall exited with code " + std::to_string(elevRes.value()));
 			}
 			return util::Result<void, std::string>::ok();
 		}
 
+		util::Result<std::filesystem::path, std::string> helperDirRes =
+		    util::Result<std::filesystem::path, std::string>::err("uninitialized");
+		if (receipt.scope == InstallScope::System || isRunningAsWindowsAdmin()) {
+			auto sysTempRes = windowsSystemTempRoot();
+			if (!sysTempRes) {
+				return util::Result<void, std::string>::err(sysTempRes.error());
+			}
+			helperDirRes = createWindowsAdminOnlyDirectory(sysTempRes.value(), "rightstamp-uninstall-");
+		} else {
+			helperDirRes = detail::createPrivateTempDirectory("rightstamp-uninstall-");
+		}
+		if (!helperDirRes) {
+			return util::Result<void, std::string>::err(helperDirRes.error());
+		}
+
+		const std::filesystem::path helperDir = helperDirRes.value();
+		const std::filesystem::path helperExe = helperDir / "rightstamp-helper.exe";
+		if (CopyFileW(currentExePath.c_str(), helperExe.c_str(), TRUE) == FALSE) {
+			const DWORD err = GetLastError();
+			std::error_code ec;
+			std::filesystem::remove(helperDir, ec);
+			return util::Result<void, std::string>::err(
+			    "failed to stage uninstall helper (Win32 error " + std::to_string(err) + ")");
+		}
+
+		const auto currentPid = static_cast<std::uint32_t>(GetCurrentProcessId());
+		const std::uint32_t effectiveParentPid = parentPid.value_or(currentPid);
+		const std::optional<std::uint32_t> stage1Pid =
+		    parentPid.has_value() ? std::optional<std::uint32_t>{currentPid} : std::nullopt;
+
 		util::ProcessRequest req;
-		req.args.push_back(psExe.string());
-		req.args.insert(req.args.end(), psArgs.begin(), psArgs.end());
+		req.args.push_back(helperExe.string());
+		const std::vector<std::string> helperArgs =
+		    detail::buildWindowsUninstallHelperArgs(currentExePath, effectiveParentPid, stage1Pid);
+		req.args.insert(req.args.end(), helperArgs.begin(), helperArgs.end());
+
 		auto spawnRes = util::spawnDetachedProcess(req);
 		if (!spawnRes) {
-			std::filesystem::remove(scriptPath, ec);
+			std::error_code ec;
+			std::filesystem::remove(helperExe, ec);
+			std::filesystem::remove(helperDir, ec);
 			return spawnRes;
 		}
 		return util::Result<void, std::string>::ok();
 #else
+		const std::filesystem::path targetExe = receipt.binDir / std::string{executableFileName()};
 		if (receipt.scope == InstallScope::System && ::geteuid() != 0) {
 			return removeInstallationUnixSudo(receipt, targetExe);
 		}
-		return removeInstallationUnixDirect(receipt, targetExe);
+		return detail::removeStandaloneFilesDirect(receipt, targetExe);
 #endif
 	}
 
@@ -965,6 +1340,26 @@ class HostSystemOps final : public SelfSystemOps {
 		return ::isatty(STDIN_FILENO) != 0;
 #endif
 	}
+
+  private:
+	void applyStagingTempEnv(util::ProcessRequest& req) const {
+#ifdef _WIN32
+		if (adminStagingDir.has_value()) {
+			const std::string staging = adminStagingDir->string();
+			req.envOverrides.emplace_back("TEMP", staging);
+			req.envOverrides.emplace_back("TMP", staging);
+		}
+#else
+		(void)req;
+#endif
+	}
+
+	std::optional<std::uint32_t> parentPid;
+	cli::Verbosity verbosity = cli::Verbosity::Normal;
+	bool elevatedWorker = false;
+#ifdef _WIN32
+	std::optional<std::filesystem::path> adminStagingDir;
+#endif
 };
 
 bool isStandaloneManaged(const InstallInspection& inspection) noexcept {
@@ -982,6 +1377,25 @@ void writeUnmanagedError(std::string_view action, const InstallInspection& inspe
 	}
 	err << "rightstamp: 'self " << action << "' only manages standalone installations created by the Rightstamp "
 	    << "install script (current executable: '" << inspection.executablePath.string() << "').\n";
+}
+
+const InstallReceipt* validateAndGetStandaloneReceipt(
+    std::string_view action, const InstallInspection& inspection, std::ostream& err) {
+	if (inspection.receiptError.has_value()) {
+		err << "rightstamp: invalid install receipt: " << *inspection.receiptError << '\n';
+		return nullptr;
+	}
+	if (inspection.method != InstallMethod::Standalone || !inspection.receipt.has_value()) {
+		writeUnmanagedError(action, inspection, err);
+		return nullptr;
+	}
+	if (const auto validationErr = validateInstallReceipt(
+	        *inspection.receipt, inspection.executablePath, inspection.pathEnv, inspection.platform);
+	    validationErr.has_value()) {
+		err << "rightstamp: invalid install receipt: " << *validationErr << '\n';
+		return nullptr;
+	}
+	return &(*inspection.receipt);
 }
 
 SelfExitCode runSelfUpdateCheck(const SelfUpdateOptions& options, const InstallInspection& inspection,
@@ -1080,7 +1494,70 @@ util::Result<std::filesystem::path, std::string> downloadVerifyAndExtractRelease
 	return ops.extractBinary(archivePath, workDir / "extracted", executableFileName());
 }
 
+#ifdef _WIN32
+SelfExitCode runWindowsUninstallHelper(const SelfUninstallOptions& options, std::ostream& err) {
+	if (!options.assumeYes || !options.internalTargetExe.has_value()) {
+		err << "rightstamp: invalid uninstall helper arguments\n";
+		return SelfExitCode::Error;
+	}
+	auto helperExeRes = currentExecutablePath();
+	if (!helperExeRes) {
+		err << "rightstamp: " << helperExeRes.error() << '\n';
+		return SelfExitCode::Error;
+	}
+	const std::filesystem::path& helperExe = helperExeRes.value();
+	const std::filesystem::path& targetExe = *options.internalTargetExe;
+	if (pathsReferToSameTarget(helperExe, targetExe)) {
+		err << "rightstamp: uninstall helper cannot target itself\n";
+		return SelfExitCode::Error;
+	}
+
+	const InstallInspection inspection =
+	    inspectInstallation(targetExe, currentPathEnvironment(), HostPlatform::Windows);
+	const InstallReceipt* receiptPtr = validateAndGetStandaloneReceipt("uninstall", inspection, err);
+	if (receiptPtr == nullptr) {
+		return SelfExitCode::Error;
+	}
+	const InstallReceipt& receipt = *receiptPtr;
+	if (receipt.scope == InstallScope::System && !isRunningAsWindowsAdmin()) {
+		err << "rightstamp: system-wide uninstall requires Administrator privileges\n";
+		return SelfExitCode::Error;
+	}
+
+	if (options.internalParentPid.has_value()) {
+		waitForProcessExit(*options.internalParentPid);
+	}
+	if (options.internalStage1Pid.has_value()) {
+		waitForProcessExit(*options.internalStage1Pid);
+	}
+	Sleep(200U);
+
+	const std::filesystem::path expectedTargetExe = receipt.binDir / std::string{executableFileName()};
+	util::Result<void, std::string> lastRm = util::Result<void, std::string>::ok();
+	for (int attempt = 0; attempt < 12; ++attempt) {
+		lastRm = detail::removeStandaloneFilesDirect(receipt, expectedTargetExe);
+		std::error_code ec;
+		if (lastRm.hasValue() && (!std::filesystem::exists(expectedTargetExe, ec) || ec)) {
+			break;
+		}
+		Sleep(250U);
+	}
+
+	if (receipt.modifyPath && receipt.scope != InstallScope::Custom) {
+		removeBinDirFromWindowsRegistryPath(receipt.binDir, receipt.scope);
+	}
+
+	scheduleWindowsHelperCleanup(helperExe);
+	return lastRm.hasValue() ? SelfExitCode::Ok : SelfExitCode::Error;
+}
+#endif
+
 } // namespace
+
+util::Result<std::filesystem::path, std::string> SelfSystemOps::createUpdateStagingDir(
+    const InstallReceipt& /*receipt*/) {
+	return detail::createPrivateTempDirectory("rightstamp-update-");
+}
 
 std::optional<std::string> parseSha256SumsEntry(std::string_view sumsContent, std::string_view assetName) {
 	std::size_t pos = 0;
@@ -1217,13 +1694,49 @@ std::string formatReleaseArchiveName(
 }
 
 SelfExitCode runSelfUpdate(const SelfUpdateOptions& options, std::ostream& out, std::ostream& err) {
+	if (options.internalElevatedWorker) {
+#ifdef _WIN32
+		if (!isRunningAsWindowsAdmin()) {
+			const std::string msg = "elevated update worker requires Administrator privileges";
+			if (options.internalStatusPipe.has_value()) {
+				sendElevatedStatusMessage(*options.internalStatusPipe, msg);
+			}
+			err << "rightstamp: " << msg << '\n';
+			return SelfExitCode::Error;
+		}
+		auto exeRes = currentExecutablePath();
+		if (!exeRes) {
+			if (options.internalStatusPipe.has_value()) {
+				sendElevatedStatusMessage(*options.internalStatusPipe, exeRes.error());
+			}
+			err << "rightstamp: " << exeRes.error() << '\n';
+			return SelfExitCode::Error;
+		}
+		const InstallInspection inspection = inspectInstallation(exeRes.value(), currentPathEnvironment());
+		HostSystemOps ops{options.internalParentPid, options.verbosity, true};
+		std::ostringstream workerErr;
+		const SelfExitCode code = runSelfUpdate(options, inspection, RIGHTSTAMP_VERSION, ops, out, workerErr);
+		if (code != SelfExitCode::Ok) {
+			const std::string msg = trimWhitespace(workerErr.str());
+			if (options.internalStatusPipe.has_value()) {
+				sendElevatedStatusMessage(*options.internalStatusPipe, msg);
+			}
+			err << workerErr.str();
+		}
+		return code;
+#else
+		err << "rightstamp: elevated worker mode is only supported on Windows\n";
+		return SelfExitCode::Error;
+#endif
+	}
+
 	auto exeRes = currentExecutablePath();
 	if (!exeRes) {
 		err << "rightstamp: " << exeRes.error() << '\n';
 		return SelfExitCode::Error;
 	}
 	const InstallInspection inspection = inspectInstallation(exeRes.value(), currentPathEnvironment());
-	HostSystemOps ops;
+	HostSystemOps ops{std::nullopt, options.verbosity, false};
 	return runSelfUpdate(options, inspection, RIGHTSTAMP_VERSION, ops, out, err);
 }
 
@@ -1236,11 +1749,11 @@ SelfExitCode runSelfUpdate(const SelfUpdateOptions& options, const InstallInspec
 		return runSelfUpdateCheck(options, inspection, runningVersion, runningCore, runningHasSuffix, ops, out, err);
 	}
 
-	if (inspection.method != InstallMethod::Standalone || !inspection.receipt.has_value()) {
-		writeUnmanagedError("update", inspection, err);
+	const InstallReceipt* receiptPtr = validateAndGetStandaloneReceipt("update", inspection, err);
+	if (receiptPtr == nullptr) {
 		return SelfExitCode::Error;
 	}
-	const InstallReceipt& receipt = *inspection.receipt;
+	const InstallReceipt& receipt = *receiptPtr;
 
 	auto targetRes = resolveTargetSemVer(options, ops);
 	if (!targetRes) {
@@ -1257,7 +1770,20 @@ SelfExitCode runSelfUpdate(const SelfUpdateOptions& options, const InstallInspec
 		return SelfExitCode::Ok;
 	}
 
-	auto tempDirRes = createTempDirectory("rightstamp-update-");
+	if (auto elevatedRes =
+	        ops.tryRunElevatedUpdate(targetVersionStr, receipt, inspection.executablePath, options.verbosity);
+	    elevatedRes.has_value()) {
+		if (!*elevatedRes) {
+			err << "rightstamp: " << elevatedRes->error() << '\n';
+			return SelfExitCode::Error;
+		}
+		if (options.verbosity != cli::Verbosity::Quiet) {
+			out << "Rightstamp updated to " << targetVersionStr << ".\n";
+		}
+		return SelfExitCode::Ok;
+	}
+
+	auto tempDirRes = ops.createUpdateStagingDir(receipt);
 	if (!tempDirRes) {
 		err << "rightstamp: " << tempDirRes.error() << '\n';
 		return SelfExitCode::Error;
@@ -1289,24 +1815,69 @@ SelfExitCode runSelfUpdate(const SelfUpdateOptions& options, const InstallInspec
 
 SelfExitCode runSelfUninstall(
     const SelfUninstallOptions& options, std::istream& in, std::ostream& out, std::ostream& err) {
+	if (options.internalUninstallHelper) {
+#ifdef _WIN32
+		return runWindowsUninstallHelper(options, err);
+#else
+		err << "rightstamp: uninstall helper mode is only supported on Windows\n";
+		return SelfExitCode::Error;
+#endif
+	}
+
+	if (options.internalElevatedWorker) {
+#ifdef _WIN32
+		if (!isRunningAsWindowsAdmin()) {
+			const std::string msg = "elevated uninstall worker requires Administrator privileges";
+			if (options.internalStatusPipe.has_value()) {
+				sendElevatedStatusMessage(*options.internalStatusPipe, msg);
+			}
+			err << "rightstamp: " << msg << '\n';
+			return SelfExitCode::Error;
+		}
+		auto exeRes = currentExecutablePath();
+		if (!exeRes) {
+			if (options.internalStatusPipe.has_value()) {
+				sendElevatedStatusMessage(*options.internalStatusPipe, exeRes.error());
+			}
+			err << "rightstamp: " << exeRes.error() << '\n';
+			return SelfExitCode::Error;
+		}
+		const InstallInspection inspection = inspectInstallation(exeRes.value(), currentPathEnvironment());
+		HostSystemOps ops{options.internalParentPid, options.verbosity, true};
+		std::ostringstream workerErr;
+		const SelfExitCode code = runSelfUninstall(options, inspection, ops, in, out, workerErr);
+		if (code != SelfExitCode::Ok) {
+			const std::string msg = trimWhitespace(workerErr.str());
+			if (options.internalStatusPipe.has_value()) {
+				sendElevatedStatusMessage(*options.internalStatusPipe, msg);
+			}
+			err << workerErr.str();
+		}
+		return code;
+#else
+		err << "rightstamp: elevated worker mode is only supported on Windows\n";
+		return SelfExitCode::Error;
+#endif
+	}
+
 	auto exeRes = currentExecutablePath();
 	if (!exeRes) {
 		err << "rightstamp: " << exeRes.error() << '\n';
 		return SelfExitCode::Error;
 	}
 	const InstallInspection inspection = inspectInstallation(exeRes.value(), currentPathEnvironment());
-	HostSystemOps ops;
+	HostSystemOps ops{std::nullopt, options.verbosity, false};
 	return runSelfUninstall(options, inspection, ops, in, out, err);
 }
 
 SelfExitCode runSelfUninstall(const SelfUninstallOptions& options, const InstallInspection& inspection,
     SelfSystemOps& ops, std::istream& in, std::ostream& out, std::ostream& err) {
-	if (inspection.method != InstallMethod::Standalone || !inspection.receipt.has_value()) {
-		writeUnmanagedError("uninstall", inspection, err);
+	const InstallReceipt* receiptPtr = validateAndGetStandaloneReceipt("uninstall", inspection, err);
+	if (receiptPtr == nullptr) {
 		return SelfExitCode::Error;
 	}
 
-	const InstallReceipt& receipt = *inspection.receipt;
+	const InstallReceipt& receipt = *receiptPtr;
 	const std::filesystem::path targetDisplay =
 	    (receipt.scope == InstallScope::Custom || receipt.appDir.empty()) ? inspection.executablePath : receipt.appDir;
 
@@ -1348,5 +1919,337 @@ SelfExitCode runSelfUninstall(const SelfUninstallOptions& options, const Install
 	}
 	return SelfExitCode::Ok;
 }
+
+namespace detail {
+
+std::vector<std::string> buildWindowsElevatedUpdateArgs(std::string_view targetVersion, std::uint32_t parentPid,
+    std::string_view statusPipeToken, cli::Verbosity verbosity) {
+	std::vector<std::string> args = {
+	    "self",
+	    "update",
+	    std::string{targetVersion},
+	    "--internal-elevated-worker",
+	    "--internal-parent-pid=" + std::to_string(parentPid),
+	    "--internal-status-pipe=" + std::string{statusPipeToken},
+	};
+	appendVerbosityFlag(args, verbosity);
+	return args;
+}
+
+std::vector<std::string> buildWindowsElevatedUninstallArgs(
+    std::uint32_t parentPid, std::string_view statusPipeToken, cli::Verbosity verbosity) {
+	std::vector<std::string> args = {
+	    "self",
+	    "uninstall",
+	    "--yes",
+	    "--internal-elevated-worker",
+	    "--internal-parent-pid=" + std::to_string(parentPid),
+	    "--internal-status-pipe=" + std::string{statusPipeToken},
+	};
+	appendVerbosityFlag(args, verbosity);
+	return args;
+}
+
+std::vector<std::string> buildWindowsUninstallHelperArgs(
+    const std::filesystem::path& targetExe, std::uint32_t parentPid, std::optional<std::uint32_t> stage1Pid) {
+	std::vector<std::string> args = {
+	    "self",
+	    "uninstall",
+	    "--yes",
+	    "--internal-uninstall-helper",
+	    "--internal-target-exe=" + targetExe.string(),
+	    "--internal-parent-pid=" + std::to_string(parentPid),
+	};
+	if (stage1Pid.has_value()) {
+		args.push_back("--internal-stage1-pid=" + std::to_string(*stage1Pid));
+	}
+	return args;
+}
+
+bool isValidStatusPipeToken(std::string_view token) noexcept {
+	if (token.empty() || token.size() > 64U) {
+		return false;
+	}
+	return std::ranges::all_of(token, [](char ch) {
+		const bool isAlphaNum = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+		return isAlphaNum || ch == '_' || ch == '-';
+	});
+}
+
+std::optional<std::string> removeWindowsPathEntry(std::string_view currentPath, std::string_view binDir) {
+	const std::string normalizedTarget = toLowerAscii(trimTrailingSeparators(binDir));
+	if (normalizedTarget.empty()) {
+		return std::nullopt;
+	}
+
+	std::vector<std::string> entries;
+	std::vector<std::string> remaining;
+	std::size_t start = 0U;
+	while (start <= currentPath.size()) {
+		std::size_t end = currentPath.find(';', start);
+		if (end == std::string_view::npos) {
+			end = currentPath.size();
+		}
+		const std::string_view rawEntry = currentPath.substr(start, end - start);
+		start = end + 1U;
+
+		if (trimWhitespace(rawEntry).empty()) {
+			continue;
+		}
+		entries.emplace_back(rawEntry);
+		if (toLowerAscii(trimTrailingSeparators(rawEntry)) != normalizedTarget) {
+			remaining.emplace_back(rawEntry);
+		}
+	}
+
+	if (remaining.size() == entries.size()) {
+		return std::nullopt;
+	}
+
+	std::string joined;
+	for (std::size_t i = 0U; i < remaining.size(); ++i) {
+		if (i > 0U) {
+			joined.push_back(';');
+		}
+		joined.append(remaining[i]);
+	}
+	return joined;
+}
+
+std::string_view windowsAdminOnlyDirSddl() noexcept {
+	return kWindowsAdminOnlySddl;
+}
+
+std::vector<std::string> buildUnixSudoUpdateArgs(const std::filesystem::path& newBinaryPath,
+    const std::filesystem::path& targetExe, const InstallReceipt& receipt, std::string_view receiptToml,
+    std::string_view expectedBinarySha256, bool isMacOs) {
+	constexpr std::string_view kSudoUpdateCmd =
+	    "set -eu; "
+	    "umask 077; "
+	    "src=\"$1\"; dst=\"$2\"; symlink=\"$3\"; rdst=\"$4\"; rtoml=\"$5\"; expected_sha=\"$6\"; is_mac=\"$7\"; "
+	    "dst_dir=\"$(dirname \"$dst\")\"; "
+	    "if [ -L \"$dst_dir\" ] || [ -L \"$dst\" ]; then "
+	    "  printf '%s\\n' 'refusing to update through symbolic link' >&2; exit 1; "
+	    "fi; "
+	    "mkdir -p \"$dst_dir\"; "
+	    "tmp=\"${dst}.new.$$\"; rtmp=\"\"; "
+	    "trap 'rm -f \"$tmp\"; [ -n \"$rtmp\" ] && rm -f \"$rtmp\"' EXIT INT TERM; "
+	    "cp \"$src\" \"$tmp\"; "
+	    "if command -v sha256sum >/dev/null 2>&1; then "
+	    "  actual_sha=\"$(sha256sum \"$tmp\" | awk '{print $1}')\"; "
+	    "elif command -v shasum >/dev/null 2>&1; then "
+	    "  actual_sha=\"$(shasum -a 256 \"$tmp\" | awk '{print $1}')\"; "
+	    "else "
+	    "  printf '%s\\n' 'missing sha256sum/shasum for privileged update verification' >&2; exit 1; "
+	    "fi; "
+	    "if [ \"$actual_sha\" != \"$expected_sha\" ]; then "
+	    "  printf '%s\\n' 'SHA-256 mismatch for staged binary during privileged update' >&2; exit 1; "
+	    "fi; "
+	    "chmod 0755 \"$tmp\"; "
+	    "if [ \"$is_mac\" = \"1\" ] && command -v xattr >/dev/null 2>&1; then "
+	    "  xattr -d com.apple.quarantine \"$tmp\" 2>/dev/null || true; "
+	    "fi; "
+	    "mv -f \"$tmp\" \"$dst\"; "
+	    "if [ -n \"$symlink\" ]; then "
+	    "  symlink_dir=\"$(dirname \"$symlink\")\"; "
+	    "  if [ -L \"$symlink_dir\" ]; then "
+	    "    printf '%s\\n' 'refusing to manage symlink inside symbolic link directory' >&2; exit 1; "
+	    "  fi; "
+	    "  mkdir -p \"$symlink_dir\"; "
+	    "  if [ -e \"$symlink\" ] || [ -L \"$symlink\" ]; then "
+	    "    if [ ! -L \"$symlink\" ]; then "
+	    "      printf '%s\\n' 'refusing to overwrite non-symlink at symlink_path' >&2; exit 1; "
+	    "    fi; "
+	    "    cur_target=\"$(readlink \"$symlink\")\"; "
+	    "    if [ \"$cur_target\" != \"$dst\" ]; then "
+	    "      printf '%s\\n' 'refusing to overwrite symlink pointing elsewhere' >&2; exit 1; "
+	    "    fi; "
+	    "  else "
+	    "    ln -s \"$dst\" \"$symlink\"; "
+	    "  fi; "
+	    "fi; "
+	    "if [ -n \"$rdst\" ]; then "
+	    "  rdst_dir=\"$(dirname \"$rdst\")\"; "
+	    "  if [ -L \"$rdst_dir\" ] || [ -L \"$rdst\" ]; then "
+	    "    printf '%s\\n' 'refusing to write receipt through symbolic link' >&2; exit 1; "
+	    "  fi; "
+	    "  mkdir -p \"$rdst_dir\"; "
+	    "  rtmp=\"${rdst}.new.$$\"; "
+	    "  printf '%s' \"$rtoml\" > \"$rtmp\"; "
+	    "  chmod 0644 \"$rtmp\"; "
+	    "  mv -f \"$rtmp\" \"$rdst\"; "
+	    "fi";
+
+	return {
+	    "sudo",
+	    "sh",
+	    "-c",
+	    std::string{kSudoUpdateCmd},
+	    "rightstamp-update",
+	    newBinaryPath.string(),
+	    targetExe.string(),
+	    receipt.symlinkPath.has_value() ? receipt.symlinkPath->string() : std::string{},
+	    receipt.receiptPath.string(),
+	    std::string{receiptToml},
+	    std::string{expectedBinarySha256},
+	    isMacOs ? "1" : "0",
+	};
+}
+
+std::vector<std::string> buildUnixSudoUninstallArgs(
+    const InstallReceipt& receipt, const std::filesystem::path& targetExe) {
+	constexpr std::string_view kSudoUninstallCmd =
+	    "set -eu; "
+	    "symlink=\"$1\"; bin=\"$2\"; appdir=\"$3\"; receipt=\"$4\"; is_custom=\"$5\"; "
+	    "bindir=\"$(dirname \"$bin\")\"; "
+	    "if [ -L \"$bindir\" ]; then "
+	    "  printf '%s\\n' 'refusing to uninstall through symbolic link bin_dir' >&2; exit 1; "
+	    "fi; "
+	    "if [ -n \"$appdir\" ] && [ -L \"$appdir\" ]; then "
+	    "  printf '%s\\n' 'refusing to uninstall through symbolic link app_dir' >&2; exit 1; "
+	    "fi; "
+	    "if [ -n \"$symlink\" ] && [ -L \"$symlink\" ]; then "
+	    "  target=\"$(readlink \"$symlink\")\"; "
+	    "  case \"$target\" in "
+	    "    /*) resolved=\"$target\" ;; "
+	    "    *) resolved=\"$(dirname \"$symlink\")/$target\" ;; "
+	    "  esac; "
+	    "  if [ \"$resolved\" = \"$bin\" ]; then rm -f \"$symlink\"; fi; "
+	    "fi; "
+	    "if [ -e \"$bin\" ] && [ ! -L \"$bin\" ]; then rm -f \"$bin\"; fi; "
+	    "if [ -n \"$receipt\" ] && [ -e \"$receipt\" ] && [ ! -L \"$receipt\" ]; then rm -f \"$receipt\"; fi; "
+	    "if [ \"$is_custom\" != \"1\" ] && [ -n \"$appdir\" ]; then "
+	    "  rmdir \"$bindir\" 2>/dev/null || true; "
+	    "  rmdir \"$appdir\" 2>/dev/null || true; "
+	    "  rmdir \"$(dirname \"$appdir\")\" 2>/dev/null || true; "
+	    "fi";
+
+	return {
+	    "sudo",
+	    "sh",
+	    "-c",
+	    std::string{kSudoUninstallCmd},
+	    "rightstamp-uninstall",
+	    receipt.symlinkPath.has_value() ? receipt.symlinkPath->string() : std::string{},
+	    targetExe.string(),
+	    receipt.appDir.string(),
+	    receipt.receiptPath.string(),
+	    receipt.scope == InstallScope::Custom ? "1" : "0",
+	};
+}
+
+util::Result<void, std::string> removeStandaloneFilesDirect(
+    const InstallReceipt& receipt, const std::filesystem::path& targetExe) {
+	if (detail::isSymlinkOrReparsePoint(receipt.binDir)) {
+		return util::Result<void, std::string>::err(
+		    "refusing to uninstall through symbolic link directory '" + receipt.binDir.string() + "'");
+	}
+	if (!receipt.appDir.empty() && detail::isSymlinkOrReparsePoint(receipt.appDir)) {
+		return util::Result<void, std::string>::err(
+		    "refusing to uninstall through symbolic link directory '" + receipt.appDir.string() + "'");
+	}
+
+	std::error_code ec;
+#ifndef _WIN32
+	if (receipt.symlinkPath.has_value() && !receipt.symlinkPath->empty()) {
+		if (detail::isSymlinkOrReparsePoint(*receipt.symlinkPath) &&
+		    symlinkPointsToTarget(*receipt.symlinkPath, targetExe)) {
+			std::filesystem::remove(*receipt.symlinkPath, ec);
+			if (ec) {
+				return util::Result<void, std::string>::err(
+				    "failed to remove symlink '" + receipt.symlinkPath->string() + "': " + ec.message());
+			}
+		}
+		ec.clear();
+	}
+#endif
+
+	if (detail::isSymlinkOrReparsePoint(targetExe)) {
+		return util::Result<void, std::string>::err(
+		    "refusing to remove symbolic link executable '" + targetExe.string() + "'");
+	}
+
+	if (std::filesystem::exists(targetExe, ec) && !ec) {
+		std::filesystem::remove(targetExe, ec);
+		if (ec) {
+			return util::Result<void, std::string>::err(
+			    "failed to remove binary '" + targetExe.string() + "': " + ec.message());
+		}
+	}
+	ec.clear();
+
+#ifdef _WIN32
+	for (const std::wstring_view suffix : {std::wstring_view{L".old"}, std::wstring_view{L".new"}}) {
+		const std::filesystem::path extra = targetExe.wstring() + std::wstring{suffix};
+		if (!detail::isSymlinkOrReparsePoint(extra) && std::filesystem::is_regular_file(extra, ec) && !ec) {
+			std::filesystem::remove(extra, ec);
+		}
+		ec.clear();
+	}
+#endif
+
+	if (!receipt.receiptPath.empty() && !detail::isSymlinkOrReparsePoint(receipt.receiptPath)) {
+		if (std::filesystem::exists(receipt.receiptPath, ec) && !ec) {
+			std::filesystem::remove(receipt.receiptPath, ec);
+			if (ec) {
+				return util::Result<void, std::string>::err(
+				    "failed to remove receipt '" + receipt.receiptPath.string() + "': " + ec.message());
+			}
+		}
+		ec.clear();
+	}
+
+	if (receipt.scope != InstallScope::Custom && !receipt.appDir.empty()) {
+		removeDirIfEmptyNoFollow(receipt.binDir);
+		removeDirIfEmptyNoFollow(receipt.appDir);
+		removeDirIfEmptyNoFollow(receipt.appDir.parent_path());
+	}
+
+	return util::Result<void, std::string>::ok();
+}
+
+util::Result<std::filesystem::path, std::string> createPrivateTempDirectory(std::string_view prefix) {
+	std::error_code ec;
+	const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+	if (ec) {
+		return util::Result<std::filesystem::path, std::string>::err(
+		    "failed to locate temporary directory: " + ec.message());
+	}
+
+	for (int attempt = 0; attempt < kMaxDirCreateAttempts; ++attempt) {
+		auto tokenRes = randomHexToken();
+		if (!tokenRes) {
+			return util::Result<std::filesystem::path, std::string>::err(tokenRes.error());
+		}
+		const std::filesystem::path dir = base / (std::string{prefix} + tokenRes.value());
+#ifdef _WIN32
+		const std::wstring dirWide = dir.wstring();
+		if (CreateDirectoryW(dirWide.c_str(), nullptr) != FALSE) {
+			return util::Result<std::filesystem::path, std::string>::ok(dir);
+		}
+		const DWORD err = GetLastError();
+		if (err == ERROR_ALREADY_EXISTS) {
+			continue;
+		}
+		return util::Result<std::filesystem::path, std::string>::err(
+		    "failed to create temporary directory '" + dir.string() + "' (Win32 error " + std::to_string(err) + ")");
+#else
+		if (::mkdir(dir.c_str(), 0700) == 0) {
+			return util::Result<std::filesystem::path, std::string>::ok(dir);
+		}
+		const int err = errno;
+		if (err == EEXIST) {
+			continue;
+		}
+		return util::Result<std::filesystem::path, std::string>::err(
+		    "failed to create temporary directory '" + dir.string() + "': " + std::strerror(err));
+#endif
+	}
+
+	return util::Result<std::filesystem::path, std::string>::err(
+	    "failed to create unique temporary directory after repeated collisions");
+}
+
+} // namespace detail
 
 } // namespace rightstamp::self

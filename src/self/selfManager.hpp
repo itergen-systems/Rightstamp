@@ -27,6 +27,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace rightstamp::self {
 
@@ -39,11 +40,20 @@ struct SelfUpdateOptions {
 	std::optional<std::string> targetVersion;
 	bool checkOnly = false;
 	cli::Verbosity verbosity = cli::Verbosity::Normal;
+	bool internalElevatedWorker = false;
+	std::optional<std::uint32_t> internalParentPid;
+	std::optional<std::string> internalStatusPipe;
 };
 
 struct SelfUninstallOptions {
 	bool assumeYes = false;
 	cli::Verbosity verbosity = cli::Verbosity::Normal;
+	bool internalElevatedWorker = false;
+	bool internalUninstallHelper = false;
+	std::optional<std::uint32_t> internalParentPid;
+	std::optional<std::uint32_t> internalStage1Pid;
+	std::optional<std::string> internalStatusPipe;
+	std::optional<std::filesystem::path> internalTargetExe;
 };
 
 /// Injectable system operations for self-update and self-uninstall (enables unit testing).
@@ -70,6 +80,15 @@ class SelfSystemOps {
 
 	[[nodiscard]] virtual util::Result<void, std::string> removeInstallation(
 	    const InstallReceipt& receipt, const std::filesystem::path& currentExePath) = 0;
+
+	[[nodiscard]] virtual std::optional<util::Result<void, std::string>> tryRunElevatedUpdate(
+	    std::string_view /*targetVersion*/, const InstallReceipt& /*receipt*/,
+	    const std::filesystem::path& /*currentExePath*/, cli::Verbosity /*verbosity*/) {
+		return std::nullopt;
+	}
+
+	[[nodiscard]] virtual util::Result<std::filesystem::path, std::string> createUpdateStagingDir(
+	    const InstallReceipt& receipt);
 
 	[[nodiscard]] virtual bool isInteractiveInput() = 0;
 
@@ -113,5 +132,36 @@ class SelfSystemOps {
 /// Runs `rightstamp self uninstall` with injected inspection and system operations (for tests).
 [[nodiscard]] SelfExitCode runSelfUninstall(const SelfUninstallOptions& options, const InstallInspection& inspection,
     SelfSystemOps& ops, std::istream& in, std::ostream& out, std::ostream& err);
+
+namespace detail {
+
+[[nodiscard]] std::vector<std::string> buildWindowsElevatedUpdateArgs(std::string_view targetVersion,
+    std::uint32_t parentPid, std::string_view statusPipeToken, cli::Verbosity verbosity);
+
+[[nodiscard]] std::vector<std::string> buildWindowsElevatedUninstallArgs(
+    std::uint32_t parentPid, std::string_view statusPipeToken, cli::Verbosity verbosity);
+
+[[nodiscard]] std::vector<std::string> buildWindowsUninstallHelperArgs(
+    const std::filesystem::path& targetExe, std::uint32_t parentPid, std::optional<std::uint32_t> stage1Pid);
+
+[[nodiscard]] bool isValidStatusPipeToken(std::string_view token) noexcept;
+
+[[nodiscard]] std::optional<std::string> removeWindowsPathEntry(std::string_view currentPath, std::string_view binDir);
+
+[[nodiscard]] std::string_view windowsAdminOnlyDirSddl() noexcept;
+
+[[nodiscard]] std::vector<std::string> buildUnixSudoUpdateArgs(const std::filesystem::path& newBinaryPath,
+    const std::filesystem::path& targetExe, const InstallReceipt& receipt, std::string_view receiptToml,
+    std::string_view expectedBinarySha256, bool isMacOs);
+
+[[nodiscard]] std::vector<std::string> buildUnixSudoUninstallArgs(
+    const InstallReceipt& receipt, const std::filesystem::path& targetExe);
+
+[[nodiscard]] util::Result<void, std::string> removeStandaloneFilesDirect(
+    const InstallReceipt& receipt, const std::filesystem::path& targetExe);
+
+[[nodiscard]] util::Result<std::filesystem::path, std::string> createPrivateTempDirectory(std::string_view prefix);
+
+} // namespace detail
 
 } // namespace rightstamp::self
