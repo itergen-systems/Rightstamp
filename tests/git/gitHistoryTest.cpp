@@ -310,3 +310,89 @@ TEST_CASE("runProcess does not run an executable found only in the current direc
 	REQUIRE(explicitPath.value().exitCode == 0);
 }
 #endif
+
+TEST_CASE("GitCliHistoryProvider treats pathspec globs and magic prefixes literally", "[git][integration][security]") {
+	const TempGitRepo repo{"literal_pathspecs"};
+
+	repo.writeFile("a0.cpp", "int a0() { return 0; }\n");
+	repo.runGitOk({"add", "--", "a0.cpp"});
+	repo.commitAs("add a0", "Alice", "alice@example.com", "2021-02-01T12:00:00+00:00");
+
+	repo.writeFile("a[0].cpp", "int aBracket() { return 1; }\n");
+	repo.runGitOk({"--literal-pathspecs", "add", "--", "a[0].cpp"});
+	repo.commitAs("add a bracket", "Bob", "bob@example.com", "2024-06-15T12:00:00+00:00");
+
+	repo.writeFile("b0.cpp", "int b0() { return 0; }\n");
+	repo.runGitOk({"add", "--", "b0.cpp"});
+	repo.commitAs("add b0", "Carol", "carol@example.com", "2020-03-10T12:00:00+00:00");
+
+	repo.writeFile("b[0].cpp", "int bBracket() { return 2; }\n");
+
+	for (const bool followRenames : {true, false}) {
+		DYNAMIC_SECTION("cross-platform followRenames=" << followRenames) {
+			auto providerRes = rightstamp::git::GitCliHistoryProvider::create(repo.path, followRenames);
+			REQUIRE(providerRes.hasValue());
+			const auto& provider = *providerRes.value();
+
+			const auto aBracket = provider.fileHistory("a[0].cpp");
+			REQUIRE(aBracket.hasValue());
+			REQUIRE(aBracket.value().firstCommitYear == 2024);
+			REQUIRE(aBracket.value().lastCommitYear == 2024);
+			REQUIRE(aBracket.value().authors == std::vector<std::string>{"Bob"});
+			REQUIRE_FALSE(aBracket.value().hasLocalChanges);
+
+			const auto bBracket = provider.fileHistory("b[0].cpp");
+			REQUIRE(bBracket.hasValue());
+			REQUIRE_FALSE(bBracket.value().firstCommitYear.has_value());
+			REQUIRE_FALSE(bBracket.value().lastCommitYear.has_value());
+			REQUIRE(bBracket.value().authors.empty());
+			REQUIRE(bBracket.value().hasLocalChanges);
+
+			const auto excludeMagic = provider.fileHistory(":!x.c");
+			REQUIRE(excludeMagic.hasValue());
+			REQUIRE_FALSE(excludeMagic.value().firstCommitYear.has_value());
+			REQUIRE_FALSE(excludeMagic.value().lastCommitYear.has_value());
+			REQUIRE(excludeMagic.value().authors.empty());
+
+			const auto starGlob = provider.fileHistory("*.cpp");
+			REQUIRE(starGlob.hasValue());
+			REQUIRE_FALSE(starGlob.value().firstCommitYear.has_value());
+			REQUIRE_FALSE(starGlob.value().lastCommitYear.has_value());
+			REQUIRE(starGlob.value().authors.empty());
+		}
+	}
+
+#ifndef _WIN32
+	repo.writeFile("other.c", "int other(void) { return 0; }\n");
+	repo.runGitOk({"add", "--", "other.c"});
+	repo.commitAs("add other", "Frank", "frank@example.com", "2019-04-01T12:00:00+00:00");
+
+	repo.writeFile(":!x.c", "int magic(void) { return 1; }\n");
+	repo.runGitOk({"--literal-pathspecs", "add", "--", ":!x.c"});
+	repo.commitAs("add magic", "Dana", "dana@example.com", "2023-07-01T12:00:00+00:00");
+
+	repo.writeFile("*.c", "int star(void) { return 2; }\n");
+	repo.runGitOk({"--literal-pathspecs", "add", "--", "*.c"});
+	repo.commitAs("add star", "Eve", "eve@example.com", "2025-08-01T12:00:00+00:00");
+
+	for (const bool followRenames : {true, false}) {
+		DYNAMIC_SECTION("posix followRenames=" << followRenames) {
+			auto providerRes = rightstamp::git::GitCliHistoryProvider::create(repo.path, followRenames);
+			REQUIRE(providerRes.hasValue());
+			const auto& provider = *providerRes.value();
+
+			const auto magic = provider.fileHistory(":!x.c");
+			REQUIRE(magic.hasValue());
+			REQUIRE(magic.value().firstCommitYear == 2023);
+			REQUIRE(magic.value().lastCommitYear == 2023);
+			REQUIRE(magic.value().authors == std::vector<std::string>{"Dana"});
+
+			const auto star = provider.fileHistory("*.c");
+			REQUIRE(star.hasValue());
+			REQUIRE(star.value().firstCommitYear == 2025);
+			REQUIRE(star.value().lastCommitYear == 2025);
+			REQUIRE(star.value().authors == std::vector<std::string>{"Eve"});
+		}
+	}
+#endif
+}

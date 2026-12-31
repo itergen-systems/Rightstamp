@@ -250,7 +250,7 @@ Works with plain POSIX `sh` on Linux, macOS, and Git for Windows (passing `--` w
 #!/bin/sh
 set -e
 git diff --cached --name-only -z --diff-filter=ACMR | xargs -0 rightstamp fix --
-git diff --cached --name-only -z --diff-filter=ACMR | xargs -0 git add --
+git diff --cached --name-only -z --diff-filter=ACMR | xargs -0 git --literal-pathspecs add --
 ```
 
 Enable the hook directory once per clone:

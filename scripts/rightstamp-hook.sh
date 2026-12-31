@@ -377,7 +377,7 @@ case "$HOOK_MODE" in
 			fi
 		else
 			git diff --cached --name-only -z --diff-filter=ACMR | xargs -0 "$RIGHTSTAMP_BIN" fix --
-			git diff --cached --name-only -z --diff-filter=ACMR | xargs -0 git add --
+			git diff --cached --name-only -z --diff-filter=ACMR | xargs -0 git --literal-pathspecs add --
 		fi
 		;;
 	*)
