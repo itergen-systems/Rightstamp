@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Itergen Systems Ltd.
+ * Copyright (c) 2026-2027 Itergen Systems Ltd.
  * SPDX-License-Identifier: Apache-2.0
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -383,7 +383,11 @@ Authors: {{ authors | join(", ") }}
 	repo.writeFile("a.cpp", cppBody);
 	repo.writeFile("b.py", pyBody);
 	repo.runGitOk({"add", "."});
-	repo.runGitOk({"commit", "--no-gpg-sign", "-m", "init", "--author=*/ #include \"evil.h\" /* <x@example.invalid>"});
+	repo.runGitOk({"commit", "--no-gpg-sign", "-m", "init", "--author=*/ #include \"evil.h\" /* <x@example.invalid>"},
+	    {
+	        {"GIT_AUTHOR_DATE", "2026-01-10T12:00:00+00:00"},
+	        {"GIT_COMMITTER_DATE", "2026-01-10T12:00:00+00:00"},
+	    });
 
 	std::ostringstream out;
 	std::ostringstream err;

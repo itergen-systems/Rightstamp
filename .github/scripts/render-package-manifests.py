@@ -12,6 +12,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+WINGET_MANIFEST_VERSION = "1.28.0"
 
 
 def parse_checksums(path: Path) -> dict[str, str]:
@@ -228,17 +229,17 @@ def write_winget_manifests(version: str, repo: str, checksums: dict[str, str], o
     out_dir.mkdir(parents=True, exist_ok=True)
 
     version_yaml = (
-        "# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json\n"
+        f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.{WINGET_MANIFEST_VERSION}.schema.json\n"
         "\n"
         "PackageIdentifier: ItergenSystems.Rightstamp\n"
         f"PackageVersion: {version}\n"
         "DefaultLocale: en-US\n"
         "ManifestType: version\n"
-        "ManifestVersion: 1.10.0\n"
+        f"ManifestVersion: {WINGET_MANIFEST_VERSION}\n"
     )
 
     installer_yaml = (
-        "# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json\n"
+        f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.{WINGET_MANIFEST_VERSION}.schema.json\n"
         "\n"
         "PackageIdentifier: ItergenSystems.Rightstamp\n"
         f"PackageVersion: {version}\n"
@@ -255,11 +256,11 @@ def write_winget_manifests(version: str, repo: str, checksums: dict[str, str], o
         f"    InstallerUrl: {base_url}/{win_arm}\n"
         f"    InstallerSha256: {sha_arm}\n"
         "ManifestType: installer\n"
-        "ManifestVersion: 1.10.0\n"
+        f"ManifestVersion: {WINGET_MANIFEST_VERSION}\n"
     )
 
     locale_yaml = (
-        "# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json\n"
+        f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.{WINGET_MANIFEST_VERSION}.schema.json\n"
         "\n"
         "PackageIdentifier: ItergenSystems.Rightstamp\n"
         f"PackageVersion: {version}\n"
@@ -280,7 +281,7 @@ def write_winget_manifests(version: str, repo: str, checksums: dict[str, str], o
         "  - license-headers\n"
         "  - spdx\n"
         "ManifestType: defaultLocale\n"
-        "ManifestVersion: 1.10.0\n"
+        f"ManifestVersion: {WINGET_MANIFEST_VERSION}\n"
     )
 
     (out_dir / "ItergenSystems.Rightstamp.yaml").write_text(version_yaml, encoding="utf-8", newline="\n")
