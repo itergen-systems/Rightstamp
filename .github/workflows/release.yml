@@ -685,7 +685,10 @@ jobs:
         with:
           identifier: ItergenSystems.Rightstamp
           version: ${{ needs.plan.outputs.version }}
+          release-tag: ${{ needs.plan.outputs.tag }}
+          release-notes-url: https://github.com/${{ github.repository }}/releases/tag/${{ needs.plan.outputs.tag }}
           installers-regex: '^rightstamp-.*-windows-(x86_64|arm64)\.zip$'
+          fork-user: samjtdrew
           token: ${{ secrets.WINGET_TOKEN }}
 
   publish-chocolatey:
